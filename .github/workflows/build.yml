@@ -23,7 +23,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            libx11-dev libxtst-dev libxdo-dev libxi-dev libxkbcommon-dev libevdev-dev
+            libx11-dev libxtst-dev libxdo-dev libxi-dev libxkbcommon-dev libevdev-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libgbm-dev libegl1-mesa-dev
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
