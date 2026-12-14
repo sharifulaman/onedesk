@@ -29,7 +29,7 @@ export function Remote() {
 
   async function connect() {
     setErr("");
-    try { await remote.connect(addr.trim()); localStorage.setItem("onedesk.remote", addr.trim()); setOn(true); }
+    try { await remote.connect(addr.trim() || undefined); localStorage.setItem("onedesk.remote", addr.trim()); setOn(true); }
     catch (e) { setErr(String(e)); }
   }
   async function disconnect() { await remote.disconnect(); setOn(false); }
@@ -76,12 +76,12 @@ export function Remote() {
     <main className="col" style={{ gap: 14, flex: 1 }}>
       <section className="card col" style={{ padding: 20, gap: 12 }}>
         <h1 className="h1" style={{ fontSize: 24 }}>Phone as remote</h1>
-        <span className="sub">Use this device as a touchpad and keyboard for a paired PC running <code>onedesk receive</code>.</span>
+        <span className="sub">Use this device as a touchpad and keyboard for a paired PC running <code>onedesk receive</code>. It is found automatically on the same Wi-Fi.</span>
         {!on ? (
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <input value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="PC address e.g. 192.168.1.20:24801" inputMode="url" aria-label="PC address"
+            <input value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="Leave empty to find your PC automatically" inputMode="url" aria-label="PC address"
               style={{ flex: "1 1 220px", height: 48, borderRadius: 14, border: "1px solid var(--line2)", padding: "0 16px", font: "inherit", background: "var(--card)", color: "var(--ink)" }} />
-            <button className="btn ind" style={{ height: 48 }} disabled={!addr.trim()} onClick={connect}>Connect</button>
+            <button className="btn ind" style={{ height: 48 }} onClick={connect}>Connect</button>
           </div>
         ) : (
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

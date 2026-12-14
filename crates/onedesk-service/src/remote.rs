@@ -10,9 +10,20 @@ impl Remote {
         let id = store::identity()?;
         let peers = store::peers();
         if peers.is_empty() { return Err("not paired with any device yet".into()); }
-        let addr = target.parse().map_err(|e| format!("bad address '{target}': {e}"))?;
         let ep = quic::endpoint(&id, Trust::pinned(peers), "0.0.0.0:0".parse().unwrap())?;
-        let conn = quic::dial(&ep, addr).await.map_err(|e| format!("could not connect (is it paired, and is `onedesk receive` running?): {e}"))?;
+        // Empty / "auto": find a PC running `onedesk receive` on the LAN.
+        let cands: Vec<std::net::SocketAddr> = if target.trim().is_empty() || target == "auto" {
+            let f = crate::discovery::find_async("recv", None, std::time::Duration::from_secs(4)).await;
+            if f.is_empty() { return Err("No PC found nearby. Is `onedesk receive` running on the same Wi-Fi? (You can also enter its address.)".into()); }
+            f
+        } else { vec![target.parse().map_err(|e| format!("bad address '{target}': {e}"))?] };
+        let mut conn = None; let mut last = String::new();
+        for a in cands {
+            match tokio::time::timeout(std::time::Duration::from_secs(4), quic::dial(&ep, a)).await {
+                Ok(Ok(c)) => { conn = Some(c); break } Ok(Err(e)) => last = e, Err(_) => last = "timed out".into(),
+            }
+        }
+        let conn = conn.ok_or_else(|| format!("could not connect (is it paired, and is `onedesk receive` running?): {last}"))?;
         let (mut tx, _rx) = conn.open_bi().await.map_err(|e| e.to_string())?;
         onedesk_net::send(&mut tx, &Msg::Hello { version: PROTOCOL_VERSION, device_id: uuid::Uuid::new_v4(), name: "remote".into(), os,
             screens: vec![ScreenInfo { width: 0, height: 0, x: 0, y: 0, primary: true }] }).await.map_err(|e| e.to_string())?;
@@ -35,6 +46,23 @@ impl Remote {
 mod tests {
     use super::*;
     use onedesk_net::quic::{endpoint, Identity};
+
+    #[tokio::test] #[ignore] // needs working multicast: `cargo test -p onedesk-service -- --ignored`
+    async fn connect_without_address_finds_receiver() {
+        let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("onedesk-auto-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("ONEDESK_DIR", &dir);
+        let me = store::identity().unwrap();
+        let pc = Identity::generate("pc").unwrap();
+        store::add_peer(pc.fp, "pc").unwrap();
+        let ep = endpoint(&pc, Trust::pinned([me.fp]), "0.0.0.0:0".parse().unwrap()).unwrap();
+        let _ad = crate::discovery::advertise("recv", ep.local_addr().unwrap().port(), None).unwrap();
+        let srv = tokio::spawn({ let ep = ep.clone(); async move { let c = ep.accept().await.unwrap().await.unwrap(); let _ = c.accept_bi().await; c } });
+        let r = Remote::connect("", Os::Android).await.expect("auto-discovery should find the receiver");
+        assert!(r.is_open()); let _c = srv.await.unwrap();
+        r.close(); ep.close(0u32.into(), b"");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test]
     async fn remote_events_arrive_stream_and_datagram() {

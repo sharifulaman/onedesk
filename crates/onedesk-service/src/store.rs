@@ -48,6 +48,20 @@ pub fn add_peer(fp: Fingerprint, label: &str) -> Result<(), String> {
 pub fn remove_peer(fp: &Fingerprint) -> Result<bool, String> {
     let mut p = peers_labelled(); let n = p.len(); p.retain(|x| &x.0 != fp); write_peers(&p)?; Ok(p.len() != n)
 }
+/// Display name of this device (shown to peers). Defaults to the computer name.
+pub fn device_name() -> String {
+    if let Ok(n) = fs::read_to_string(dir().join("name.txt")) { let n = n.trim(); if !n.is_empty() { return n.to_string(); } }
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok().filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| if cfg!(target_os = "android") { "Android device".into() } else if cfg!(target_os = "ios") { "iPhone".into() } else { "My device".into() })
+}
+pub fn set_device_name(name: &str) -> Result<String, String> {
+    let n: String = name.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+    if n.is_empty() { return Err("name cannot be empty".into()); }
+    fs::write(dir().join("name.txt"), &n).map_err(|e| e.to_string())?; Ok(n)
+}
+/// Short, non-secret id (first 8 hex of the certificate fingerprint) used to recognise a device in discovery.
+pub fn short_id() -> String { identity().map(|i| hex(&i.fp)[..8].to_string()).unwrap_or_default() }
+
 pub fn parse_fp(s: &str) -> Option<Fingerprint> { unhex(s) }
 
 #[cfg(test)]

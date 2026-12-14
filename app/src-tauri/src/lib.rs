@@ -14,7 +14,7 @@ struct Active(Mutex<Option<tokio::task::AbortHandle>>);
 struct Peer { fp: String, label: String }
 
 #[derive(Serialize, Clone)]
-struct PairResult { ok: bool, fp: Option<String>, error: Option<String> }
+struct PairResult { ok: bool, fp: Option<String>, name: Option<String>, error: Option<String> }
 
 #[tauri::command]
 fn my_fingerprint() -> Result<String, String> { Ok(store::hex(&store::identity()?.fp)) }
@@ -32,20 +32,45 @@ fn remove_peer(fp: String) -> Result<bool, String> {
 async fn start_pairing(app: tauri::AppHandle, active: State<'_, Active>, bind: Option<String>) -> Result<String, String> {
     if let Some(old) = active.0.lock().unwrap().take() { old.abort(); }
     tokio::time::sleep(std::time::Duration::from_millis(50)).await; // let the old socket close
-    let (code, h) = onedesk_service::pair_host(&bind.unwrap_or_else(|| "0.0.0.0:24800".into()), "paired device".into(), 120)?;
+    let (code, h) = onedesk_service::pair_host(&bind.unwrap_or_else(|| "0.0.0.0:24800".into()), 120)?;
     *active.0.lock().unwrap() = Some(h.abort_handle());
     tauri::async_runtime::spawn(async move {
         let r = match h.await { Ok(r) => r, Err(e) if e.is_cancelled() => return, Err(e) => Err(e.to_string()) };
-        let _ = app.emit("pair-result", match r { Ok(f) => PairResult { ok: true, fp: Some(store::hex(&f)), error: None }, Err(e) => PairResult { ok: false, fp: None, error: Some(e) } });
+        let _ = app.emit("pair-result", match r { Ok((f, name)) => PairResult { ok: true, fp: Some(store::hex(&f)), name: Some(name), error: None }, Err(e) => PairResult { ok: false, fp: None, name: None, error: Some(e) } });
     });
     Ok(code)
 }
 
 /// Type-a-code side.
 #[tauri::command]
-async fn pair_with(addr: String, code: String) -> Result<String, String> {
-    onedesk_service::pair_with(&addr, &code, "paired device").await.map(|f| store::hex(&f))
+async fn pair_with(addr: Option<String>, code: String) -> Result<String, String> {
+    // No address: find the device showing this code on the local network.
+    let r = match addr.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        Some(a) => onedesk_service::pair_with(a, &code).await,
+        None => onedesk_service::pair_auto(&code).await,
+    };
+    r.map(|(_, name)| name) // the peer's device name
 }
+
+#[tauri::command]
+fn get_device_name() -> String { store::device_name() }
+
+#[tauri::command]
+fn set_device_name(name: String) -> Result<String, String> { store::set_device_name(&name) }
+
+#[derive(Serialize)]
+struct NearbyDto { name: String, kind: String, id: String, os: String, addr: String, paired: bool }
+
+/// OneDesk devices on the same network right now (excluding this one).
+#[tauri::command]
+async fn nearby() -> Vec<NearbyDto> {
+    let paired: Vec<String> = store::peers().iter().map(|f| store::hex(f)[..8].to_string()).collect();
+    onedesk_service::discovery::scan_async(std::time::Duration::from_millis(1800)).await.into_iter()
+        .map(|n| NearbyDto { paired: paired.contains(&n.id), name: n.name, kind: n.kind, id: n.id, os: n.os, addr: n.addr.to_string() }).collect()
+}
+
+/// Keeps this app visible to other devices on the network while it runs.
+struct Presence(Mutex<Option<onedesk_service::discovery::Advert>>);
 
 #[derive(Default)]
 struct RemoteState(AsyncMutex<Option<Remote>>);
@@ -57,8 +82,8 @@ fn this_os() -> Os {
 
 /// Phone-as-remote: connect to a paired PC that is running `onedesk receive`.
 #[tauri::command]
-async fn remote_connect(st: State<'_, RemoteState>, addr: String) -> Result<(), String> {
-    let r = Remote::connect(&addr, this_os()).await?;
+async fn remote_connect(st: State<'_, RemoteState>, addr: Option<String>) -> Result<(), String> {
+    let r = Remote::connect(addr.as_deref().unwrap_or(""), this_os()).await?;
     if let Some(old) = st.0.lock().await.replace(r) { old.close(); }
     Ok(())
 }
@@ -103,12 +128,16 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Active::default())
         .manage(RemoteState::default())
+        .manage(Presence(Mutex::new(None)))
         .setup(|app| {
             // Android/iOS have no APPDATA/HOME: keep identity + paired devices in the app's private data dir.
             if let Ok(d) = app.path().app_data_dir() { std::fs::create_dir_all(&d).ok(); std::env::set_var("ONEDESK_DIR", d); }
+            // Appear in other devices' "Nearby" list (non-fatal if the network blocks multicast).
+            let ad = onedesk_service::discovery::advertise("app", 24800, None).ok();
+            *app.state::<Presence>().0.lock().unwrap() = ad;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![my_fingerprint, list_peers, remove_peer, start_pairing, pair_with,
+        .invoke_handler(tauri::generate_handler![my_fingerprint, get_device_name, set_device_name, nearby, list_peers, remove_peer, start_pairing, pair_with,
             remote_connect, remote_disconnect, remote_status, remote_move, remote_button, remote_scroll, remote_key])
         .run(tauri::generate_context!())
         .expect("error while running OneDesk");

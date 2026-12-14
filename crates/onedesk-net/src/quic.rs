@@ -126,13 +126,13 @@ mod tests {
             let c = ea.accept().await.unwrap().await.unwrap();
             let (mut tx, mut rx) = c.accept_bi().await.unwrap();
             let mut s = tokio::io::join(&mut rx, &mut tx);
-            let fp = pair(&mut s, "527309", fa).await.unwrap();
+            let fp = pair(&mut s, "527309", fa, "A").await.unwrap().0;
             assert_eq!(Some(fp), peer_fingerprint(&c), "TLS cert must match authenticated fingerprint");
             fp
         }});
         let c = dial(&eb, a_addr).await.unwrap();
         let (mut tx, mut rx) = c.open_bi().await.unwrap();
-        let fp_a = { let mut s = tokio::io::join(&mut rx, &mut tx); pair(&mut s, "527309", ib.fp).await.unwrap() };
+        let fp_a = { let mut s = tokio::io::join(&mut rx, &mut tx); pair(&mut s, "527309", ib.fp, "B").await.unwrap().0 };
         assert_eq!(Some(fp_a), peer_fingerprint(&c));
         let fp_b = srv.await.unwrap();
         assert_eq!((fp_a, fp_b), (ia.fp, ib.fp));

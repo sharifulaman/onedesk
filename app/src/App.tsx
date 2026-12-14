@@ -1,40 +1,45 @@
 import { useEffect, useState } from "react";
 import { useStore } from "./store/useStore";
-import { Icon, ICONS } from "./components/ui";
 import { Remote } from "./pages/Remote";
 import { Home } from "./pages/Home"; import { Layout } from "./pages/Layout"; import { Displays } from "./pages/Displays";
 import { Devices } from "./pages/Devices"; import { Settings } from "./pages/Settings"; import { Tray } from "./pages/Tray";
 
-const TABS = ["Home", "Layout", "Displays", "Devices", "Remote", "Settings", "Tray"] as const;
-export type Tab = (typeof TABS)[number];
+const TABS = ["Home", "Layout", "Displays", "Devices", "Remote", "Settings"] as const;
+export type Tab = (typeof TABS)[number] | "Tray";
+
+const initials = (n: string) => n.split(/[\s\-_]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "OD";
 
 export function App() {
-  const [tab, setTab] = useState<Tab>((location.hash.slice(1) as Tab) || "Home");
-  const { sharing, toggleSharing, theme } = useStore();
-  useEffect(() => { location.hash = tab; }, [tab]);
+  const [tab, setTab] = useState<Tab>(() => { const h = location.hash.slice(1) as Tab; return h === "Tray" || (TABS as readonly string[]).includes(h) ? h : "Home"; });
+  const { sharing, toggleSharing, theme, me } = useStore();
+  useEffect(() => { if (location.hash.slice(1) !== tab) location.hash = tab; }, [tab]);
+  useEffect(() => { const f = () => { const h = location.hash.slice(1) as Tab; if (h) setTab(h); }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
   useEffect(() => {
     const dark = theme === "Dark" || (theme === "System" && matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
   }, [theme]);
-  const go = (t: Tab) => setTab(t);
+
+  if (tab === "Tray") return <Tray go={setTab} />;
   return (
     <div className="app">
       <header className="top">
-        <div className="brand"><img src="/logo.svg" alt="" width={36} height={36} style={{ borderRadius: 11 }} />OneDesk</div>
-        <nav className="pill" aria-label="Main">{TABS.map((t) => <a key={t} href={"#" + t} className={t === tab ? "on" : ""} onClick={(e) => { e.preventDefault(); go(t); }}>{t}</a>)}</nav>
+        <a className="brand" href="#Home" onClick={(e) => { e.preventDefault(); setTab("Home"); }}>
+          <img src="/logo.svg" alt="" width={36} height={36} style={{ borderRadius: 11 }} />OneDesk
+        </a>
+        <nav className="pill" aria-label="Main">
+          {TABS.map((t) => <a key={t} href={"#" + t} aria-current={t === tab ? "page" : undefined} className={t === tab ? "on" : ""} onClick={(e) => { e.preventDefault(); setTab(t); }}>{t}</a>)}
+        </nav>
         <div className="right">
           <button className="share" aria-pressed={sharing} onClick={toggleSharing}>Sharing<span className={"sw" + (sharing ? " on" : "")}><i /></span></button>
-          <span className="avatar" aria-label="This device: ATIQ-PC">AP</span>
+          <a className="avatar" href="#Tray" title={`${me} · open tray menu`} aria-label={`This device: ${me}. Open tray menu`} onClick={(e) => { e.preventDefault(); setTab("Tray"); }}>{initials(me)}</a>
         </div>
       </header>
-      {tab === "Home" && <Home go={go} />}
+      {tab === "Home" && <Home go={setTab} />}
       {tab === "Layout" && <Layout />}
       {tab === "Displays" && <Displays />}
       {tab === "Devices" && <Devices />}
       {tab === "Remote" && <Remote />}
       {tab === "Settings" && <Settings />}
-      {tab === "Tray" && <Tray go={go} />}
-      <span hidden><Icon d={ICONS.plus} /></span>
     </div>
   );
 }
