@@ -14,3 +14,4 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt", "time", "sync"] }
 onedesk-service = { path = "../../crates/onedesk-service" }
 onedesk-proto = { path = "../../crates/onedesk-proto" }
+base64 = "0.23.1"

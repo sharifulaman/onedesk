@@ -4,13 +4,16 @@ import { useDevices } from "../hooks";
 import { inTauri } from "../api";
 import { Seg } from "../components/ui";
 import { Qr } from "../components/Qr";
+import { ScreenShare } from "../components/ScreenShare";
+import type { Tab } from "../App";
 
-export function Displays() {
+export function Displays({ go }: { go: (t: Tab) => void }) {
   const { mode, picture, set } = useStore();
   const devices = useDevices();
   const target = devices.find((d) => d.role !== "Host");
   const [res, setRes] = useState("1920×1200"); const [fps, setFps] = useState("60 fps"); const [on, setOn] = useState(true);
   const [copied, setCopied] = useState(false);
+  if (inTauri) return <main className="split"><ScreenShare onAdd={() => go("Devices")} /></main>;
   const link = "http://192.168.1.20:7777/r/abc123"; // placeholder until the browser receiver exists (spec F16)
   return (
     <main className="split">

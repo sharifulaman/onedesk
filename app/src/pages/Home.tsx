@@ -1,6 +1,7 @@
 import { useStore, Device } from "../store/useStore";
 import { useDevices } from "../hooks";
 import { inTauri } from "../api";
+import { ShareCard } from "../components/ShareCard";
 import { Icon, ICONS, kindIcon } from "../components/ui";
 import type { Tab } from "../App";
 
@@ -77,15 +78,17 @@ export function Home({ go }: { go: (t: Tab) => void }) {
           </section>
           <section className="card col stat">
             <span className="sub" style={{ fontWeight: 500, fontSize: 13 }}>Shared clipboard</span>
-            {inTauri ? <span style={{ fontWeight: 600 }}>Clipboard sync is not available yet.</span> : (
+            {inTauri && !clip ? <span style={{ fontWeight: 600 }}>Nothing copied yet.</span> : (
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 <span className="ico" style={{ background: "#FEF3C7", color: "#B45309" }}><Icon d={ICONS.img} size={20} /></span>
-                <div className="col"><b>{clip?.text ?? "Empty"}</b><span className="sub" style={{ fontSize: 12 }}>{clip && `Copied on ${clip.from} · ${clip.ago} ago`}</span></div>
+                <div className="col" style={{ minWidth: 0 }}><b style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{clip?.text ?? "Empty"}</b><span className="sub" style={{ fontSize: 12 }}>{clip && `Copied on ${clip.from} · ${clip.ago}${inTauri ? "" : " ago"}`}</span></div>
               </div>)}
-            <span style={{ fontSize: 13, color: inTauri ? "var(--mute)" : "#15803D", fontWeight: 600 }}>{inTauri ? "Planned for a later version" : "Ready to paste anywhere"}</span>
+            <span style={{ fontSize: 13, color: inTauri && !clip ? "var(--mute)" : "#15803D", fontWeight: 600 }}>{inTauri ? (clip ? "Synced while sharing is running" : "Copy text on either PC while sharing") : "Ready to paste anywhere"}</span>
           </section>
         </div>
       </div>
+
+      <ShareCard onAdd={() => go("Devices")} />
 
       <section aria-label="Devices" className="cols4">
         {devices.map((d) => {

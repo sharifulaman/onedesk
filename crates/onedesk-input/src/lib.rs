@@ -9,7 +9,8 @@ pub fn display_size() -> (f64, f64) { rdev::display_size().map(|(w, h)| (w as f6
 /// Blocking. Like `capture`, but the callback decides per event: true = swallow (host OS never sees it).
 pub fn grab(cb: impl FnMut(&rdev::EventType) -> bool + 'static) -> Result<(), String> {
     let cb = std::cell::RefCell::new(cb);
-    rdev::grab(move |ev| if (cb.borrow_mut())(&ev.event_type) { None } else { Some(ev) }).map_err(|e| format!("{e:?}"))
+    // Warping the cursor from inside the callback re-enters the hook on Windows: let those injected events pass.
+    rdev::grab(move |ev| match cb.try_borrow_mut() { Ok(mut f) => if f(&ev.event_type) { None } else { Some(ev) }, Err(_) => Some(ev) }).map_err(|e| format!("{e:?}"))
 }
 
 /// Teleport the local cursor (absolute pixels).

@@ -28,6 +28,26 @@ export const remote = {
   key: (hid: number, down: boolean) => (inTauri ? invoke("remote_key", { hid, down }).catch(noop) : noop()),
 };
 
+export type ShareState = { role: string; state: string; detail: string };
+export const share = {
+  canShare: (): Promise<boolean> => (inTauri ? invoke<{ share: boolean }>("capabilities").then((c) => c.share) : Promise.resolve(true)),
+  start: (role: "host" | "client", side: string, addr?: string, clipboard = true): Promise<void> =>
+    inTauri ? invoke("start_sharing", { role, side, addr: addr || null, clipboard }) : Promise.reject("Demo mode: run inside the OneDesk desktop app."),
+  stop: (): Promise<void> => ifTauri("stop_sharing", {}, undefined),
+  status: (): Promise<ShareState> => ifTauri("sharing_status", {}, { role: "", state: "", detail: "" }),
+  onState: async (cb: (s: ShareState) => void): Promise<() => void> => (inTauri ? listen<ShareState>("share-state", (e) => cb(e.payload)) : () => {}),
+};
+
+export const screen = {
+  startHost: (): Promise<void> => (inTauri ? invoke("start_screen_host") : Promise.reject("Demo mode: run inside the OneDesk desktop app.")),
+  stopHost: (): Promise<void> => ifTauri("stop_screen_host", {}, undefined),
+  startView: (addr?: string): Promise<void> => (inTauri ? invoke("start_screen_view", { addr: addr || null }) : Promise.reject("Demo mode: run inside the OneDesk app.")),
+  stopView: (): Promise<void> => ifTauri("stop_screen_view", {}, undefined),
+  onHostState: async (cb: (s: ShareState) => void): Promise<() => void> => (inTauri ? listen<ShareState>("screen-host-state", (e) => cb(e.payload)) : () => {}),
+  onViewState: async (cb: (s: ShareState) => void): Promise<() => void> => (inTauri ? listen<ShareState>("screen-view-state", (e) => cb(e.payload)) : () => {}),
+  onFrame: async (cb: (b64: string) => void): Promise<() => void> => (inTauri ? listen<string>("screen-frame", (e) => cb(e.payload)) : () => {}),
+};
+
 export const api = {
   getDeviceName: (): Promise<string> => (inTauri ? invoke("get_device_name") : Promise.resolve(mockName)),
   setDeviceName: (name: string): Promise<string> => (inTauri ? invoke("set_device_name", { name }) : Promise.resolve((mockName = name.trim() || mockName))),

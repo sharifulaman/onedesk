@@ -10,7 +10,7 @@ export function Tray({ go }: { go: (t: Tab) => void }) {
   const { clips, clipQuery, set, clearClips, togglePin, activeId, setActive, sharing, toggleSharing } = useStore();
   const devices = useDevices();
   const q = clipQuery.toLowerCase();
-  const list = (inTauri ? [] : clips).filter((c) => c.text.toLowerCase().includes(q)).sort((a, b) => +!!b.pinned - +!!a.pinned);
+  const list = clips.filter((c) => c.text.toLowerCase().includes(q)).sort((a, b) => +!!b.pinned - +!!a.pinned);
   return (
     <div className="tray">
         <div className="col tray-title">
@@ -29,7 +29,7 @@ export function Tray({ go }: { go: (t: Tab) => void }) {
                 <span className="col" style={{ flexGrow: 1, minWidth: 0 }}><b style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.text}</b><span className="sub" style={{ fontSize: 12 }}>{c.from} · {c.ago}</span></span>
                 {c.pinned && <Icon d={ICONS.pin} size={16} stroke="#4F46E5" fill="#4F46E5" />}
               </button>); })}
-            {!list.length && <span className="sub" style={{ textAlign: "center", padding: 16 }}>{inTauri ? "Clipboard history is not available yet." : "Nothing here"}</span>}
+            {!list.length && <span className="sub" style={{ textAlign: "center", padding: 16 }}>{inTauri ? "Text you copy while sharing shows up here." : "Nothing here"}</span>}
           </div>
           <span className="sub" style={{ fontSize: 12, textAlign: "center" }}>Copied passwords are never saved</span>
         </section>

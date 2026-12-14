@@ -16,7 +16,7 @@ type State = {
   toggleSharing(): void; setActive(id: string): void; setSide(id: string, s: Side): void;
   removeDevice(id: string): void; setSetting(k: string, v: boolean): void;
   set<K extends keyof State>(k: K, v: State[K]): void;
-  clearClips(): void; togglePin(id: string): void;
+  clearClips(): void; addClip(text: string, from: string): void; togglePin(id: string): void;
   refresh(): Promise<void>; rename(name: string): Promise<string>;
 };
 
@@ -34,7 +34,7 @@ export const useStore = create<State>((set, get) => ({
   mode: "Extend", picture: "Auto",
   settings: { startup: true, reconnect: true, stuckKeys: true, skipPw: true, dragFiles: true, shareClip: true, ctrlHeld: false, game: true, shake: true },
   me: "ATIQ-PC", peers: [], nearby: [], demo: DEMO, sides: {}, removed: [],
-  clips: [
+  clips: inTauri ? [] : [
     { id: "1", kind: "image", text: "screenshot.png", from: "ATIQ-PC", ago: "2 min", pinned: true },
     { id: "2", kind: "text", text: "Truck no. DHAKA METRO-TA 11-2045", from: "MacBook Air", ago: "6 min" },
     { id: "3", kind: "file", text: "shifting-report-nov.xlsx", from: "ATIQ-PC", ago: "1 hr" },
@@ -46,6 +46,7 @@ export const useStore = create<State>((set, get) => ({
   removeDevice: (id) => { if (inTauri) api.removePeer(id).then(() => get().refresh()); else set((s) => ({ removed: [...s.removed, id] })); },
   setSetting: (k, v) => set((s) => ({ settings: { ...s.settings, [k]: v } })),
   set: (k, v) => set({ [k]: v } as never),
+  addClip: (text, from) => set((s) => ({ clips: [{ id: String(Date.now()), kind: (/^https?:\/\//.test(text) ? "link" : "text") as Clip["kind"], text: text.length > 300 ? text.slice(0, 300) + "…" : text, from, ago: "just now" }, ...s.clips].slice(0, 50) })),
   clearClips: () => set((s) => ({ clips: s.clips.filter((c) => c.pinned) })),
   togglePin: (id) => set((s) => ({ clips: s.clips.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c)) })),
   refresh: async () => {

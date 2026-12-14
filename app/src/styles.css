@@ -24,6 +24,8 @@ main.col{flex-direction:column}.split>.card,.split>.aside{min-width:0}.split>.ca
 .h1{font-size:30px;font-weight:800;letter-spacing:-.8px;line-height:1.15}.sub{color:var(--mute);font-size:14px}
 .hero{font-size:40px;line-height:1.1;font-weight:800;letter-spacing:-1.2px}
 .btn{height:44px;padding:0 18px;border-radius:999px;border:0;font-weight:600;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.share{padding:24px;display:flex;flex-direction:column;gap:14px}.share-row{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.share select{border:1px solid var(--line2);border-radius:10px;padding:0 8px}
+.seg button:disabled{opacity:.6;cursor:not-allowed}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .btn.dark{background:#0F172A;color:#fff}.btn.ind{background:var(--ind);color:#fff;font-weight:700}.btn.ghost{background:var(--card);border:1px solid var(--line2)}.btn.danger{background:var(--danger-bg);color:var(--danger)}.btn.soft{background:var(--soft)}
 .seg{display:grid;background:var(--soft);border-radius:999px;padding:4px}.seg button{height:40px;border-radius:999px;border:0;background:transparent;color:var(--sub);font-weight:600;font-size:13px}
@@ -150,3 +152,5 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--ind)}input[type=r
 
 .edit-all{font-size:13px;font-weight:700;color:var(--ind-d);min-height:40px;display:inline-flex;align-items:center;padding:0 4px}
 .pop input[type=search]{min-height:40px}
+
+.mirror{justify-content:center;background:#0F172A;border-radius:16px;padding:8px}

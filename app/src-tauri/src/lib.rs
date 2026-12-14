@@ -123,11 +123,112 @@ async fn remote_key(st: State<'_, RemoteState>, hid: u16, down: bool) -> Result<
     st.0.lock().await.as_mut().ok_or("not connected")?.key(hid, down).await
 }
 
+
+#[derive(Serialize, Clone, Default)]
+struct ShareState { role: String, state: String, detail: String }
+
+#[derive(Default)]
+struct Sharing { handle: Mutex<Option<Box<dyn std::any::Any + Send>>>, last: Mutex<ShareState> }
+
+/// Start sharing: role "host" (this PC's keyboard/mouse go to the other PC) or "client" (this PC receives).
+#[tauri::command]
+fn start_sharing(app: tauri::AppHandle, st: State<'_, Sharing>, role: String, side: Option<String>, addr: Option<String>, clipboard: Option<bool>) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { let _ = (&app, &st, &role, &side, &addr, &clipboard); return Err("Sharing a keyboard and mouse runs on a PC. Use Remote on a phone.".into()); }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use onedesk_service::sharing;
+        *st.handle.lock().unwrap() = None; // stops any previous session
+        let a = app.clone();
+        let r = role.clone();
+        let on: onedesk_service::task::On = std::sync::Arc::new(move |state, detail| {
+            let s = ShareState { role: r.clone(), state: state.into(), detail: detail.into() };
+            if !state.starts_with("clip-") { *a.state::<Sharing>().last.lock().unwrap() = s.clone(); }
+            let _ = a.emit("share-state", s);
+        });
+        let h = match role.as_str() {
+            "host" => sharing::start_host("0.0.0.0:24802", sharing::parse_side(side.as_deref().unwrap_or("right")), clipboard.unwrap_or(true), on)?,
+            "client" => sharing::start_client(addr.as_deref().unwrap_or(""), clipboard.unwrap_or(true), on)?,
+            _ => return Err("role must be host or client".into()),
+        };
+        *st.handle.lock().unwrap() = Some(Box::new(h));
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn stop_sharing(app: tauri::AppHandle, st: State<'_, Sharing>) {
+    *st.handle.lock().unwrap() = None;
+    let s = ShareState { role: String::new(), state: "stopped".into(), detail: String::new() };
+    *st.last.lock().unwrap() = s.clone();
+    let _ = app.emit("share-state", s);
+}
+
+#[tauri::command]
+fn sharing_status(st: State<'_, Sharing>) -> ShareState { st.last.lock().unwrap().clone() }
+
+#[derive(Serialize)]
+struct Caps { share: bool }
+
+#[tauri::command]
+fn capabilities() -> Caps { Caps { share: cfg!(not(any(target_os = "android", target_os = "ios"))) } }
+
+
+#[derive(Default)]
+struct Screen { host: Mutex<Option<Box<dyn std::any::Any + Send>>>, view: Mutex<Option<Box<dyn std::any::Any + Send>>> }
+
+fn emit_state(app: &tauri::AppHandle, event: &'static str, role: &str) -> onedesk_service::task::On {
+    let a = app.clone(); let role = role.to_string();
+    std::sync::Arc::new(move |state, detail| { let _ = a.emit(event, ShareState { role: role.clone(), state: state.into(), detail: detail.into() }); })
+}
+
+/// Send this PC's screen to a paired device (mirror). State arrives as "screen-host-state".
+#[tauri::command]
+fn start_screen_host(app: tauri::AppHandle, st: State<'_, Screen>) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { let _ = (&app, &st); return Err("Screen sharing runs on a PC.".into()); }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        *st.host.lock().unwrap() = None;
+        let h = onedesk_service::screen::start_host("0.0.0.0:24803", 15, emit_state(&app, "screen-host-state", "host"))?;
+        *st.host.lock().unwrap() = Some(Box::new(h));
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn stop_screen_host(app: tauri::AppHandle, st: State<'_, Screen>) {
+    *st.host.lock().unwrap() = None;
+    let _ = app.emit("screen-host-state", ShareState { role: "host".into(), state: "stopped".into(), detail: String::new() });
+}
+
+/// Show a paired PC's screen here. Frames arrive as "screen-frame" (base64 JPEG), state as "screen-view-state".
+#[tauri::command]
+fn start_screen_view(app: tauri::AppHandle, st: State<'_, Screen>, addr: Option<String>) -> Result<(), String> {
+    use base64::Engine;
+    *st.view.lock().unwrap() = None;
+    let a = app.clone();
+    let on_frame: onedesk_service::screen::OnFrame = std::sync::Arc::new(move |jpg| {
+        let _ = a.emit("screen-frame", base64::engine::general_purpose::STANDARD.encode(jpg));
+    });
+    let h = onedesk_service::screen::start_view(addr.as_deref().unwrap_or(""), emit_state(&app, "screen-view-state", "view"), on_frame)?;
+    *st.view.lock().unwrap() = Some(Box::new(h));
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_screen_view(app: tauri::AppHandle, st: State<'_, Screen>) {
+    *st.view.lock().unwrap() = None;
+    let _ = app.emit("screen-view-state", ShareState { role: "view".into(), state: "stopped".into(), detail: String::new() });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(Active::default())
         .manage(RemoteState::default())
+        .manage(Sharing::default())
+        .manage(Screen::default())
         .manage(Presence(Mutex::new(None)))
         .setup(|app| {
             // Android/iOS have no APPDATA/HOME: keep identity + paired devices in the app's private data dir.
@@ -137,7 +238,8 @@ pub fn run() {
             *app.state::<Presence>().0.lock().unwrap() = ad;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![my_fingerprint, get_device_name, set_device_name, nearby, list_peers, remove_peer, start_pairing, pair_with,
+        .invoke_handler(tauri::generate_handler![my_fingerprint, get_device_name, set_device_name, nearby, list_peers, remove_peer, start_pairing, pair_with, start_sharing, stop_sharing, sharing_status, capabilities,
+            start_screen_host, stop_screen_host, start_screen_view, stop_screen_view,
             remote_connect, remote_disconnect, remote_status, remote_move, remote_button, remote_scroll, remote_key])
         .run(tauri::generate_context!())
         .expect("error while running OneDesk");

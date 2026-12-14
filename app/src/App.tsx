@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useStore } from "./store/useStore";
+import { share } from "./api";
 import { Remote } from "./pages/Remote";
 import { Home } from "./pages/Home"; import { Layout } from "./pages/Layout"; import { Displays } from "./pages/Displays";
 import { Devices } from "./pages/Devices"; import { Settings } from "./pages/Settings"; import { Tray } from "./pages/Tray";
@@ -12,6 +13,11 @@ const initials = (n: string) => n.split(/[\s\-_]+/).filter(Boolean).slice(0, 2).
 export function App() {
   const [tab, setTab] = useState<Tab>(() => { const h = location.hash.slice(1) as Tab; return h === "Tray" || (TABS as readonly string[]).includes(h) ? h : "Home"; });
   const { sharing, toggleSharing, theme, me } = useStore();
+  useEffect(() => { // clipboard events from an active sharing session
+    let off = () => {}, dead = false;
+    share.onState((e) => { if (e.state === "clip-in") useStore.getState().addClip(e.detail, "Other PC"); else if (e.state === "clip-out") useStore.getState().addClip(e.detail, useStore.getState().me); }).then((f) => (dead ? f() : (off = f)));
+    return () => { dead = true; off(); };
+  }, []);
   useEffect(() => { if (location.hash.slice(1) !== tab) location.hash = tab; }, [tab]);
   useEffect(() => { const f = () => { const h = location.hash.slice(1) as Tab; if (h) setTab(h); }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
   useEffect(() => {
@@ -36,7 +42,7 @@ export function App() {
       </header>
       {tab === "Home" && <Home go={setTab} />}
       {tab === "Layout" && <Layout />}
-      {tab === "Displays" && <Displays />}
+      {tab === "Displays" && <Displays go={setTab} />}
       {tab === "Devices" && <Devices />}
       {tab === "Remote" && <Remote />}
       {tab === "Settings" && <Settings />}
