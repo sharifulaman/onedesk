@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="OneDesk">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6366F1"/><stop offset="1" stop-color="#3730A3"/></linearGradient></defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#g)"/>
+  <g fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round">
+    <rect x="110" y="320" width="270" height="240" rx="40"/>
+    <rect x="644" y="320" width="270" height="240" rx="40"/>
+    <path d="M300 680h424"/>
+  </g>
+  <path d="M417 330v230l62-58 48 98 40-18-48-96h94z" transform="translate(0 0)" fill="#fff" stroke="#3730A3" stroke-width="14" stroke-linejoin="round"/>
+</svg>

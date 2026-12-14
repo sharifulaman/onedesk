@@ -1,0 +1,64 @@
+name: build
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows }
+          - { os: macos-latest,   name: macos }
+          - { os: ubuntu-22.04,   name: linux }
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system libraries
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libx11-dev libxtst-dev libxdo-dev libxi-dev libxkbcommon-dev libevdev-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: app/package-lock.json }
+
+      - name: Rust tests
+        run: cargo test --workspace --locked
+
+      - name: Build CLI (release)
+        run: cargo build --release -p onedesk-cli --locked
+
+      - name: Install UI dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build desktop app
+        working-directory: app
+        run: npx tauri build
+
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p dist-out
+          cp target/release/onedesk* dist-out/ 2>/dev/null || true
+          find app/src-tauri/target/release/bundle -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \) -exec cp {} dist-out/ \;
+          rm -f dist-out/*.d dist-out/*.pdb
+          ls -la dist-out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onedesk-${{ matrix.name }}
+          path: dist-out/*
+          if-no-files-found: error

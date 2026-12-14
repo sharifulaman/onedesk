@@ -19,7 +19,7 @@ export function App() {
   return (
     <div className="app">
       <header className="top">
-        <div className="brand"><span className="logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round"><rect x="2" y="5" width="8" height="7" rx="1.5" /><rect x="14" y="5" width="8" height="7" rx="1.5" /><path d="M7 18h10" /></svg></span>OneDesk</div>
+        <div className="brand"><img src="/logo.svg" alt="" width={36} height={36} style={{ borderRadius: 11 }} />OneDesk</div>
         <nav className="pill" aria-label="Main">{TABS.map((t) => <a key={t} href={"#" + t} className={t === tab ? "on" : ""} onClick={(e) => { e.preventDefault(); go(t); }}>{t}</a>)}</nav>
         <div className="right">
           <button className="share" aria-pressed={sharing} onClick={toggleSharing}>Sharing<span className={"sw" + (sharing ? " on" : "")}><i /></span></button>
