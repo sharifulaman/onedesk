@@ -45,3 +45,12 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--ind)}input[type=r
 .bar{height:8px;border-radius:999px;background:var(--line2)}.bar>div{height:100%;border-radius:999px;background:var(--ind)}
 @media(max-width:1100px){.settings-grid{grid-template-columns:repeat(2,1fr)}}
 .sel{border:0;background:transparent;font:inherit;color:var(--ind-d);font-weight:700}
+
+@media(max-width:820px){
+  .app{padding:12px}
+  header.top{flex-wrap:wrap}.brand,.right{width:auto}
+  nav.pill{order:3;width:100%;overflow-x:auto}nav.pill a{padding:10px 14px;white-space:nowrap}
+  main{flex-direction:column}
+  .settings-grid{grid-template-columns:1fr}
+  main > aside,main > nav.card{width:100%!important}
+}

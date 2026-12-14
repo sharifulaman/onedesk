@@ -2,6 +2,7 @@
 //! onedesk pair <addr> <code>                 pair with a device showing a code
 //! onedesk host <bind-addr> [--side left|right|top|bottom]   (side of the host the client sits on; default right)
 //! onedesk client <host-addr>
+//! onedesk receive <bind-addr>               let a paired phone control this PC
 //! onedesk peers | onedesk unpair <fingerprint-prefix>
 //! SAFETY: while the cursor is on the client, the host's keyboard/mouse are swallowed.
 //! Emergency exit: press Ctrl+Alt+Esc on the host. Unencrypted, unauthenticated: trusted LAN only.
@@ -30,7 +31,7 @@ async fn main() {
     let side = match a.iter().position(|x| x == "--side").and_then(|i| a.get(i + 1)).map(|s| s.as_str()) {
         Some("left") => Side::Left, Some("top") => Side::Top, Some("bottom") => Side::Bottom, _ => Side::Right };
     let r = match mode.as_str() { "host" => host(addr, side).await, "client" => client(addr).await,
-        "pair-host" => pair_host(addr).await, "unpair" => unpair(addr), "pair" => pair_with(addr, a.get(3).map(|s| s.as_str()).unwrap_or("")).await, _ => Err("mode must be host or client".into()) };
+        "pair-host" => pair_host(addr).await, "receive" => receive(addr).await, "unpair" => unpair(addr), "pair" => pair_with(addr, a.get(3).map(|s| s.as_str()).unwrap_or("")).await, _ => Err("mode must be host or client".into()) };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }
 
@@ -141,18 +142,9 @@ async fn client(addr: &str) -> Result<(), String> {
         match quic::dial(&ep, target).await {
             Ok(conn) => {
                 backoff = 1; println!("connected to {addr}");
-                if let Ok((mut tx, mut rx)) = conn.open_bi().await {
+                if let Ok((mut tx, rx)) = conn.open_bi().await {
                     if onedesk_net::send(&mut tx, &hello("client", w, h)).await.is_ok() {
-                        // recv() is not cancel-safe, so read the stream in its own task and select on the channel.
-                        let (mtx, mut mrx) = mpsc::unbounded_channel();
-                        let reader = tokio::spawn(async move { while let Ok(m) = onedesk_net::recv(&mut rx).await { if mtx.send(m).is_err() { break; } } });
-                        loop {
-                            tokio::select! {
-                                m = mrx.recv() => match m { Some(m) => inj.apply(&m), None => break },
-                                d = conn.read_datagram() => match d { Ok(b) => if let Ok(m) = onedesk_proto::decode(&b) { inj.apply(&m) }, Err(_) => break },
-                            }
-                        }
-                        reader.abort();
+                        pump(&conn, rx, &mut inj).await;
                     }
                 }
                 let (k, b) = inj.held(); inj.release_all();
@@ -190,4 +182,38 @@ fn unpair(prefix: &str) -> Result<(), String> {
     if prefix.len() < 8 { return Err("give at least 8 hex characters of the fingerprint (see `onedesk peers`)".into()); }
     let m: Vec<_> = store::peers().into_iter().filter(|f| store::hex(f).starts_with(prefix)).collect();
     match m.as_slice() { [f] => { store::remove_peer(f)?; println!("Removed. Restart the host to apply."); Ok(()) }, [] => Err("no such peer".into()), _ => Err("ambiguous prefix".into()) }
+}
+
+/// Apply everything the peer sends (reliable stream + datagrams) until it disconnects.
+/// recv() is not cancel-safe, so the stream is read in its own task and we select on a channel.
+async fn pump(conn: &quinn::Connection, mut rx: quinn::RecvStream, inj: &mut onedesk_input::Injector) {
+    let (mtx, mut mrx) = mpsc::unbounded_channel();
+    let reader = tokio::spawn(async move { while let Ok(m) = onedesk_net::recv(&mut rx).await { if mtx.send(m).is_err() { break; } } });
+    loop {
+        tokio::select! {
+            m = mrx.recv() => match m { Some(m) => inj.apply(&m), None => break },
+            d = conn.read_datagram() => match d { Ok(b) => if let Ok(m) = onedesk_proto::decode(&b) { inj.apply(&m) }, Err(_) => break },
+        }
+    }
+    reader.abort();
+}
+
+/// `onedesk receive <bind>`: this PC is controlled by a paired phone (touchpad/keyboard).
+async fn receive(bind: &str) -> Result<(), String> {
+    let id = store::identity()?;
+    let peers = store::peers();
+    if peers.is_empty() { return Err("no paired devices: pair the phone first (`onedesk pair-host`)".into()); }
+    let ep = quic::endpoint(&id, Trust::pinned(peers), bind.parse().map_err(|e| format!("bad address: {e}"))?)?;
+    let mut inj = onedesk_input::Injector::new()?;
+    println!("receiving on {bind}: paired phones can now control this PC (close this window to stop)");
+    while let Some(inc) = ep.accept().await {
+        let Ok(conn) = inc.await else { continue };
+        let Ok((_tx, mut rx)) = conn.accept_bi().await else { continue };
+        let Ok(Msg::Hello { name, .. }) = onedesk_net::recv(&mut rx).await else { continue };
+        println!("{name} connected: {}", conn.remote_address());
+        pump(&conn, rx, &mut inj).await;
+        let (k, b) = inj.held(); inj.release_all();
+        println!("{name} left; released {k} keys, {b} buttons");
+    }
+    Ok(())
 }

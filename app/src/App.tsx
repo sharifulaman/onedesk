@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useStore } from "./store/useStore";
 import { Icon, ICONS } from "./components/ui";
+import { Remote } from "./pages/Remote";
 import { Home } from "./pages/Home"; import { Layout } from "./pages/Layout"; import { Displays } from "./pages/Displays";
 import { Devices } from "./pages/Devices"; import { Settings } from "./pages/Settings"; import { Tray } from "./pages/Tray";
 
-const TABS = ["Home", "Layout", "Displays", "Devices", "Settings", "Tray"] as const;
+const TABS = ["Home", "Layout", "Displays", "Devices", "Remote", "Settings", "Tray"] as const;
 export type Tab = (typeof TABS)[number];
 
 export function App() {
@@ -30,6 +31,7 @@ export function App() {
       {tab === "Layout" && <Layout />}
       {tab === "Displays" && <Displays />}
       {tab === "Devices" && <Devices />}
+      {tab === "Remote" && <Remote />}
       {tab === "Settings" && <Settings />}
       {tab === "Tray" && <Tray go={go} />}
       <span hidden><Icon d={ICONS.plus} /></span>

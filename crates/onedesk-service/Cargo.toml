@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 [dependencies]
 onedesk-net = { path = "../onedesk-net" }
+onedesk-proto = { path = "../onedesk-proto" }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio = { version = "1", features = ["rt", "net", "time", "macros", "io-util"] }
 uuid = { version = "1", features = ["v4"] }

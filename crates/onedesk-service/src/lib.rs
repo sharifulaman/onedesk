@@ -1,5 +1,6 @@
 //! Shared by the CLI and the Tauri app: on-disk identity/peers and the pairing flows.
 pub mod store;
+pub mod remote;
 use onedesk_net::{pairing::{self, Fingerprint}, quic::{self, Identity, Trust}};
 use tokio::task::JoinHandle;
 
@@ -53,6 +54,10 @@ pub async fn pair_with(target: &str, code: &str, label: &str) -> Result<Fingerpr
     conn.close(0u32.into(), b""); ep.close(0u32.into(), b""); r
 }
 
+/// Tests set the process-global ONEDESK_DIR, so they must not overlap.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +65,7 @@ mod tests {
     // which is fine for exercising the flow; cross-device distinctness is covered in onedesk-net tests.
     #[tokio::test]
     async fn pair_flow_and_single_attempt() {
+        let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("onedesk-test-{}", uuid::Uuid::new_v4()));
         std::env::set_var("ONEDESK_DIR", &d);
         let (code, h) = pair_host("127.0.0.1:24831", "laptop".into(), 10).unwrap();

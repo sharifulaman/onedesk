@@ -671,6 +671,7 @@ name = "onedesk-service"
 version = "0.1.0"
 dependencies = [
  "onedesk-net",
+ "onedesk-proto",
  "quinn",
  "tokio",
  "uuid",
