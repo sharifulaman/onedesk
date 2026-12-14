@@ -1,0 +1,13 @@
+[package]
+name = "onedesk-net"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+onedesk-proto = { path = "../onedesk-proto" }
+tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time", "rt-multi-thread"] }
+spake2 = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = "0.13"

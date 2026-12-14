@@ -1,0 +1,6 @@
+[package]
+name = "onedesk-core"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+onedesk-proto = { path = "../onedesk-proto" }

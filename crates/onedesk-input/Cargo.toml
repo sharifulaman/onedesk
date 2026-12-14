@@ -1,0 +1,8 @@
+[package]
+name = "onedesk-input"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+onedesk-proto = { path = "../onedesk-proto" }
+enigo = "0.2"
+rdev = { version = "0.5", features = ["unstable_grab"] }

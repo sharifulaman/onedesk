@@ -1,0 +1,16 @@
+[package]
+name = "onedesk-cli"
+version = "0.1.0"
+edition = "2021"
+[[bin]]
+name = "onedesk"
+path = "src/main.rs"
+[dependencies]
+onedesk-proto = { path = "../onedesk-proto" }
+onedesk-net = { path = "../onedesk-net" }
+onedesk-input = { path = "../onedesk-input" }
+onedesk-core = { path = "../onedesk-core" }
+onedesk-service = { path = "../onedesk-service" }
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
