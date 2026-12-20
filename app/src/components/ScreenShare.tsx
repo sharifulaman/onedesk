@@ -22,6 +22,33 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
   const [allow, setAllow] = useState(false);
   const [control, setControl] = useState(false);
   const seq = useRef(0);
+  const [h264, setH264] = useState(false);
+  const [codec, setCodec] = useState<"jpeg" | "h264">("jpeg");
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const decoder = useRef<VideoDecoder | null>(null);
+  const closeDecoder = () => { if (decoder.current?.state !== "closed") decoder.current?.close(); decoder.current = null; };
+  // H.264 frames are Annex-B. A new decoder waits for a keyframe (NAL type 5).
+  const decode = (b64: string) => {
+    if (!("VideoDecoder" in window)) { setErr("This device cannot decode H.264. Untick H.264 on the PC that is showing."); return; }
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const key = data.some((v, i) => v === 1 && i >= 2 && data[i - 1] === 0 && data[i - 2] === 0 && (data[i + 1] & 0x1f) === 5);
+    if (!decoder.current || decoder.current.state === "closed") {
+      if (!key) return;
+      decoder.current = new VideoDecoder({
+        output: (frame) => {
+          const c = canvas.current;
+          if (c) {
+            if (c.width !== frame.displayWidth || c.height !== frame.displayHeight) { c.width = frame.displayWidth; c.height = frame.displayHeight; }
+            c.getContext("2d")?.drawImage(frame, 0, 0);
+          }
+          frame.close();
+        },
+        error: (e) => setErr("Video decoding failed: " + e.message),
+      });
+      decoder.current.configure({ codec: "avc1.42E028", optimizeForLatency: true });
+    }
+    decoder.current.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: performance.now() * 1000, data }));
+  };
 
   useEffect(() => {
     share.canShare().then(setCanHost);
@@ -29,22 +56,28 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
     const offs: Array<() => void> = []; let dead = false;
     const keep = (p: Promise<() => void>) => p.then((f) => (dead ? f() : offs.push(f)));
     keep(screen.onHostState((s) => { setHost(s); setErr(s.state === "error" ? s.detail : ""); }));
-    keep(screen.onViewState((s) => { setView(s); setErr(s.state === "error" ? s.detail : ""); }));
-    keep(screen.onFrame((b64) => { frames.current++; if (img.current) img.current.src = "data:image/jpeg;base64," + b64; }));
+    keep(screen.onViewState((s) => { if (s.state !== "connected") closeDecoder(); setView(s); setErr(s.state === "error" ? s.detail : ""); }));
+    keep(screen.onFrame((b64) => {
+      frames.current++;
+      const isJpeg = b64.startsWith("/9j/");
+      setCodec(isJpeg ? "jpeg" : "h264");
+      if (!isJpeg) decode(b64);
+      else if (img.current) img.current.src = "data:image/jpeg;base64," + b64;
+    }));
     const t = setInterval(() => { setFps(frames.current); frames.current = 0; }, 1000);
-    return () => { dead = true; offs.forEach((f) => f()); clearInterval(t); };
+    return () => { dead = true; offs.forEach((f) => f()); clearInterval(t); closeDecoder(); };
   }, []);
 
   // Controlling the viewed PC (it ignores all of this unless it allows control).
   const at = (e: React.PointerEvent) => {
-    const r = img.current!.getBoundingClientRect();
+    const r = e.currentTarget.getBoundingClientRect();
     return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
   };
   const BUTTONS = ["Left", "Middle", "Right", "Back", "Forward"] as const;
   const press = (e: React.PointerEvent, down: boolean) => {
     if (!control) return;
     e.preventDefault();
-    if (down) { img.current?.focus(); img.current?.setPointerCapture(e.pointerId); screen.input({ MouseAbs: { ...at(e), seq: ++seq.current } }); }
+    if (down) { const el = e.currentTarget as HTMLElement; el.focus(); el.setPointerCapture(e.pointerId); screen.input({ MouseAbs: { ...at(e), seq: ++seq.current } }); }
     const button = BUTTONS[e.button]; if (button) screen.input({ MouseButton: { button, down } });
   };
   const key = (e: React.KeyboardEvent, down: boolean) => {
@@ -53,6 +86,18 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
     e.preventDefault();
     screen.input({ Key: { code, down, mods: 0 } });
   };
+
+  /** Input handlers and looks shared by the two kinds of picture. */
+  const surface = (shown: boolean) => ({
+    tabIndex: 0, draggable: false,
+    onPointerMove: (e: React.PointerEvent) => { if (control) screen.input({ MouseAbs: { ...at(e), seq: ++seq.current } }); },
+    onPointerDown: (e: React.PointerEvent) => press(e, true), onPointerUp: (e: React.PointerEvent) => press(e, false),
+    onWheel: (e: React.WheelEvent) => { if (control) screen.input({ Scroll: { dx: Math.sign(e.deltaX), dy: -Math.sign(e.deltaY) } }); },
+    onContextMenu: (e: React.MouseEvent) => { if (control) e.preventDefault(); },
+    onKeyDown: (e: React.KeyboardEvent) => key(e, true), onKeyUp: (e: React.KeyboardEvent) => key(e, false),
+    onBlur: () => { if (control) { screen.input("Leave"); screen.input({ Enter: { x: 0.5, y: 0.5 } }); } },
+    style: { display: shown ? "block" : "none", maxWidth: "100%", maxHeight: "70vh", borderRadius: 12, background: "#0F172A", touchAction: control ? "none" : undefined, cursor: control ? "crosshair" : undefined } as React.CSSProperties,
+  });
 
   const run = (f: () => Promise<void>) => { setErr(""); f().catch((e) => setErr(String(e))); };
   const viewing = live(view), hosting = live(host);
@@ -81,7 +126,8 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
                   </select>
                 </label>)}
               <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 13 }}>Let the viewer control this PC<Check checked={allow} onChange={(v) => !hosting && setAllow(v)} /></label>
-              {hosting ? <button className="btn danger" onClick={() => run(screen.stopHost)}>Stop</button> : <button className="btn ind" onClick={() => run(() => screen.startHost(monitor, allow))}>Start showing</button>}
+              <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 13 }}>H.264 video (less network use)<Check checked={h264} onChange={(v) => !hosting && setH264(v)} /></label>
+              {hosting ? <button className="btn danger" onClick={() => run(screen.stopHost)}>Stop</button> : <button className="btn ind" onClick={() => run(() => screen.startHost(monitor, allow, h264))}>Start showing</button>}
               {hostLabel && <span role="status" style={{ fontSize: 13, fontWeight: 600, color: host.state === "connected" ? "#15803D" : "var(--sub)" }}>{hostLabel}</span>}
             </div>)}
           <div className="card col" style={{ padding: 18, gap: 10, flex: "1 1 260px", background: "var(--soft)", boxShadow: "none" }}>
@@ -94,14 +140,8 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
       {err && <div role="alert" style={{ fontSize: 13, fontWeight: 600, color: "var(--danger)" }}>{err}</div>}
       <div className="mirror col" style={{ display: view.state === "connected" ? "flex" : "none", gap: 10, alignItems: "center" }}>
         <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>Control this screen (the other PC must allow it)<Check checked={control} onChange={(v) => { setControl(v); screen.input(v ? { Enter: { x: 0.5, y: 0.5 } } : "Leave"); }} /></label>
-        <img ref={img} alt="Remote screen" tabIndex={0} draggable={false}
-          onPointerMove={(e) => control && screen.input({ MouseAbs: { ...at(e), seq: ++seq.current } })}
-          onPointerDown={(e) => press(e, true)} onPointerUp={(e) => press(e, false)}
-          onWheel={(e) => control && screen.input({ Scroll: { dx: Math.sign(e.deltaX), dy: -Math.sign(e.deltaY) } })}
-          onContextMenu={(e) => control && e.preventDefault()}
-          onKeyDown={(e) => key(e, true)} onKeyUp={(e) => key(e, false)}
-          onBlur={() => { if (control) { screen.input("Leave"); screen.input({ Enter: { x: 0.5, y: 0.5 } }); } }}
-          style={{ maxWidth: "100%", maxHeight: "70vh", borderRadius: 12, background: "#0F172A", touchAction: control ? "none" : undefined, cursor: control ? "crosshair" : undefined }} />
+        <img ref={img} alt="Remote screen" {...surface(codec === "jpeg")} />
+        <canvas ref={canvas} aria-label="Remote screen" {...surface(codec === "h264")} />
       </div>
     </section>
   );

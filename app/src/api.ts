@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-export type Peer = { fp: string; label: string };
+export type Peer = { fp: string; label: string; can_wake?: boolean };
 export type NearbyDev = { name: string; kind: string; id: string; os: string; addr: string; paired: boolean };
 export type PairResult = { ok: boolean; fp?: string; name?: string; error?: string };
 
@@ -45,6 +45,7 @@ export const share = {
 export const files = {
   receiving: (on: boolean): Promise<void> => ifTauri("set_file_receiving", { on }, undefined),
   pick: (): Promise<string[]> => ifTauri("pick_files", {}, []),
+  pickFolders: (): Promise<string[]> => ifTauri("pick_folders", {}, []),
   send: (fp: string, paths: string[]): Promise<void> => (inTauri ? invoke("send_files", { fp, paths }) : Promise.reject("Demo mode: run inside the OneDesk app.")),
   onState: events("file-state"),
   /** Files dragged onto the window. */
@@ -58,6 +59,7 @@ export const receive = {
 };
 
 export const system = {
+  wake: (fp: string): Promise<void> => ifTauri("wake_device", { fp }, undefined),
   autostart: (on: boolean): Promise<void> => ifTauri("set_autostart", { on }, undefined),
   closeToTray: (on: boolean): Promise<void> => ifTauri("set_close_to_tray", { on }, undefined),
 };
@@ -72,7 +74,7 @@ export type Input =
   | { Key: { code: number; down: boolean; mods: number } };
 
 export const screen = {
-  startHost: (monitor: number | null, control: boolean): Promise<void> => (inTauri ? invoke("start_screen_host", { monitor, control }) : Promise.reject("Demo mode: run inside the OneDesk desktop app.")),
+  startHost: (monitor: number | null, control: boolean, h264: boolean): Promise<void> => (inTauri ? invoke("start_screen_host", { monitor, control, h264 }) : Promise.reject("Demo mode: run inside the OneDesk desktop app.")),
   monitors: (): Promise<Monitor[]> => ifTauri("list_monitors", {}, []),
   input: (msg: Input): Promise<void> => ifTauri("screen_input", { msg }, undefined),
   stopHost: (): Promise<void> => ifTauri("stop_screen_host", {}, undefined),

@@ -33,6 +33,8 @@ pub fn advertise(kind: &str, port: u16, code: Option<&str>) -> Result<Advert, St
     let inst = format!("onedesk-{kind}-{nonce}");
     let mut props = vec![("k".to_string(), kind.to_string()), ("name".to_string(), store::device_name()), ("id".to_string(), store::short_id()),
         ("os".to_string(), std::env::consts::OS.to_string())];
+    let macs = crate::wake::local_macs();
+    if !macs.is_empty() { props.push(("mac".into(), macs)); }
     if let Some(c) = code { props.push(("n".into(), nonce.clone())); props.push(("h".into(), hint(&nonce, c))); }
     let info = ServiceInfo::new(TY, &inst, &format!("{inst}.local."), "", port, &props[..]).map_err(|e| e.to_string())?.enable_addr_auto();
     let full = info.get_fullname().to_string();
@@ -86,6 +88,10 @@ pub fn scan(wait: Duration) -> Vec<Nearby> {
         let g = |k: &str| info.get_property_val_str(k).unwrap_or("").to_string();
         let (kind, id) = (g("k"), g("id"));
         if kind.is_empty() || (!id.is_empty() && id == me) { continue; }
+        let mac = g("mac");
+        if !mac.is_empty() && id.len() == 8 {
+            if let Some(fp) = store::peers().into_iter().find(|f| store::hex(f).starts_with(&id)) { store::set_macs(&fp, &mac); }
+        }
         let mut addrs: Vec<IpAddr> = info.get_addresses().iter().copied().filter(usable).collect();
         addrs.sort_by_key(|a| !a.is_ipv4());
         let Some(ip) = addrs.first() else { continue };

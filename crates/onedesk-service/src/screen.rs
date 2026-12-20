@@ -103,28 +103,33 @@ fn controller(area: (i32, i32, u32, u32)) -> std::sync::mpsc::Sender<Msg> {
     tx
 }
 
-/// Capture one frame of the primary monitor as JPEG, downscaled so it is at most `max_w` wide.
+/// Capture one monitor as RGB, downscaled so it is at most `max_w` wide. Both sides are even (H.264 needs that).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn grab_jpeg(mon: &xcap::Monitor, max_w: u32, quality: u8) -> Result<Vec<u8>, String> {
+fn grab_rgb(mon: &xcap::Monitor, max_w: u32) -> Result<(Vec<u8>, usize, usize), String> {
     let img = mon.capture_image().map_err(|e| e.to_string())?;
     let (w, h) = (img.width() as usize, img.height() as usize);
     let raw = img.into_raw(); // RGBA
     let f = ((w as u32 + max_w - 1) / max_w).max(1) as usize; // integer box-downscale factor
-    let (ow, oh) = (w / f, h / f);
+    let (ow, oh) = ((w / f) & !1, (h / f) & !1);
     let mut rgb = Vec::with_capacity(ow * oh * 3);
     for y in 0..oh { for x in 0..ow {
         let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
         for dy in 0..f { for dx in 0..f { let i = ((y * f + dy) * w + (x * f + dx)) * 4; r += raw[i] as u32; g += raw[i + 1] as u32; b += raw[i + 2] as u32; } }
         let n = (f * f) as u32; rgb.extend_from_slice(&[(r / n) as u8, (g / n) as u8, (b / n) as u8]);
     } }
+    Ok((rgb, ow, oh))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn jpeg(rgb: &[u8], w: usize, h: usize, quality: u8) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    jpeg_encoder::Encoder::new(&mut out, quality).encode(&rgb, ow as u16, oh as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+    jpeg_encoder::Encoder::new(&mut out, quality).encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
     Ok(out)
 }
 
 /// Stream one monitor (`None` = primary) to any paired device that connects.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn start_host(bind: &str, fps: u32, monitor: Option<usize>, allow_control: bool, on: On) -> Result<Handle, String> {
+pub fn start_host(bind: &str, fps: u32, monitor: Option<usize>, allow_control: bool, h264: bool, on: On) -> Result<Handle, String> {
     let peers = store::peers();
     if peers.is_empty() { return Err("No paired devices yet. Pair a device first.".into()); }
     let id = store::identity()?;
@@ -139,7 +144,7 @@ pub fn start_host(bind: &str, fps: u32, monitor: Option<usize>, allow_control: b
         let at = monitor.filter(|i| *i < all.len()).or_else(|| all.iter().position(|m| m.is_primary().unwrap_or(false))).unwrap_or(0);
         let mon = all.swap_remove(at);
         let area = (mon.x().unwrap_or(0), mon.y().unwrap_or(0), mon.width().unwrap_or(1920), mon.height().unwrap_or(1080));
-        grab_jpeg(&mon, 1920, 60)?; // fail early (e.g. screen-capture permission denied on macOS)
+        grab_rgb(&mon, 1920)?; // fail early (e.g. screen-capture permission denied on macOS)
         let _ad = discovery::advertise("screen", port, None).map_err(|e| eprintln!("discovery unavailable: {e}")).ok();
         on2("listening", "");
         let frame_time = Duration::from_millis(1000 / fps.clamp(1, 30) as u64);
@@ -156,20 +161,27 @@ pub fn start_host(bind: &str, fps: u32, monitor: Option<usize>, allow_control: b
                     while let Ok(m) = onedesk_net::recv(&mut rx).await { if is_input(&m) && inj.send(m).is_err() { break; } }
                 })
             });
+            // A new encoder per viewer, so the stream starts with a keyframe.
+            let mut video = if h264 { match crate::video::H264::new(fps) { Ok(v) => Some(v), Err(e) => { on2("error", &e); break } } } else { None };
             let mut last: (Vec<u8>, std::time::Instant) = (vec![], std::time::Instant::now());
             loop {
                 let t = std::time::Instant::now();
                 if *stop.borrow() { break; }
-                let jpg = match grab_jpeg(&mon, 1920, 60) { Ok(j) => j, Err(e) => { on2("error", &e); break } };
+                let (rgb, w, h) = match grab_rgb(&mon, 1920) { Ok(f) => f, Err(e) => { on2("error", &e); break } };
                 // A still screen is not resent (except a slow refresh).
-                if jpg != last.0 || last.1.elapsed() > Duration::from_secs(2) {
-                    let mut msg = (jpg.len() as u32).to_be_bytes().to_vec(); msg.extend_from_slice(&jpg);
-                    let sent = tokio::select! { r = tx.write_all(&msg) => r.is_ok(), _ = conn.closed() => false, _ = stop.changed() => false };
-                    if !sent { break; }
-                    last = (jpg, std::time::Instant::now());
+                if rgb != last.0 || last.1.elapsed() > Duration::from_secs(2) {
+                    let data = match video.as_mut() { Some(v) => v.encode(&rgb, w, h), None => jpeg(&rgb, w, h, 60) };
+                    let data = match data { Ok(d) => d, Err(e) => { on2("error", &e); break } };
+                    if !data.is_empty() {
+                        let mut msg = (data.len() as u32).to_be_bytes().to_vec(); msg.extend_from_slice(&data);
+                        let sent = tokio::select! { r = tx.write_all(&msg) => r.is_ok(), _ = conn.closed() => false, _ = stop.changed() => false };
+                        if !sent { break; }
+                        last = (rgb, std::time::Instant::now());
+                    }
                 }
                 if conn.close_reason().is_some() { break; }
-                if let Some(rest) = frame_time.checked_sub(t.elapsed()) { tokio::time::sleep(rest).await; }
+                // Always sleep a little: the network driver shares this thread, and capture/encode never yield.
+                tokio::time::sleep(frame_time.saturating_sub(t.elapsed()).max(Duration::from_millis(5))).await;
             }
             conn.close(0u32.into(), b"");
             if let Some(c) = control { c.abort(); }
@@ -188,21 +200,25 @@ mod tests {
 
     // Needs a real display: `cargo test -p onedesk-service -- --ignored`
     #[test] #[ignore]
-    fn screen_frames_arrive_as_jpeg() {
+    fn screen_frames_arrive_as_jpeg() { stream(false) }
+    #[test] #[ignore]
+    fn screen_frames_arrive_as_h264() { stream(true) }
+
+    fn stream(h264: bool) {
         let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("onedesk-test-{}", uuid::Uuid::new_v4()));
         std::env::set_var("ONEDESK_DIR", &d);
         store::add_peer(store::identity().unwrap().fp, "self").unwrap(); // one identity plays both roles
         let quiet: On = Arc::new(|_, _| {});
-        let _host = start_host("127.0.0.1:24861", 10, None, false, quiet.clone()).unwrap();
+        let _host = start_host(if h264 { "127.0.0.1:24862" } else { "127.0.0.1:24861" }, 10, None, false, h264, quiet.clone()).unwrap();
         std::thread::sleep(Duration::from_millis(800));
         let got: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
         let g2 = got.clone();
-        let _view = start_view("127.0.0.1:24861", quiet, Arc::new(move |f| g2.lock().unwrap().push(f))).unwrap();
+        let _view = start_view(if h264 { "127.0.0.1:24862" } else { "127.0.0.1:24861" }, quiet, Arc::new(move |f| g2.lock().unwrap().push(f))).unwrap();
         for _ in 0..200 { if got.lock().unwrap().len() >= 3 { break; } std::thread::sleep(Duration::from_millis(100)); }
         let frames = got.lock().unwrap();
         assert!(frames.len() >= 3, "got {} frames", frames.len());
-        assert_eq!(&frames[0][..2], &[0xFF, 0xD8]);
+        if h264 { assert_eq!(&frames[0][..4], &[0, 0, 0, 1]); } else { assert_eq!(&frames[0][..2], &[0xFF, 0xD8]); }
         println!("frame bytes: {}", frames[0].len());
         let _ = std::fs::remove_dir_all(d);
     }

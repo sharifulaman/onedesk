@@ -16,7 +16,13 @@ pub fn grab(cb: impl FnMut(&rdev::EventType) -> bool + 'static) -> Result<(), St
 }
 
 /// Teleport the local cursor (absolute pixels).
-pub fn warp(en: &mut Enigo, x: f64, y: f64) { let _ = en.move_mouse(x as i32, y as i32, Coordinate::Abs); }
+pub fn warp(en: &mut Enigo, x: f64, y: f64) {
+    // enigo's absolute move cannot reach secondary monitors on Windows.
+    #[cfg(windows)]
+    { let _ = en; unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(x as i32, y as i32); } }
+    #[cfg(not(windows))]
+    { let _ = en.move_mouse(x as i32, y as i32, Coordinate::Abs); }
+}
 /// Release a physical key on this PC.
 pub fn release_raw(en: &mut Enigo, raw: u16) { let _ = en.raw(raw, Direction::Release); }
 pub fn new_enigo() -> Result<Enigo, String> { Enigo::new(&Settings::default()).map_err(|e| e.to_string()) }

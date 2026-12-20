@@ -2,7 +2,7 @@
 //! sender: [u16 name length][name][u64 size][bytes]; receiver answers one byte, 0 = saved.
 use crate::{discovery, store, task::{run_thread, Handle, On}};
 use onedesk_net::{pairing::Fingerprint, quic::{self, Trust}};
-use std::{net::SocketAddr, path::{Path, PathBuf}, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, path::{Path, PathBuf}, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const PORT: u16 = 24804;
@@ -26,6 +26,14 @@ pub fn safe_name(name: &str) -> String {
     if reserved { format!("_{n}") } else { n }
 }
 
+/// A sender's relative path ("folder/sub/file"), reduced to harmless components.
+fn safe_parts(name: &str) -> Vec<String> {
+    let mut v: Vec<String> = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != "." && *p != "..").map(safe_name).collect();
+    if v.is_empty() { v.push("file".into()); }
+    if v.len() > 32 { v.drain(..v.len() - 32); }
+    v
+}
+
 /// Never overwrite: "a.txt", "a (1).txt", "a (2).txt"…
 fn free_path(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
@@ -34,17 +42,27 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
     (1..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).unwrap()
 }
 
-async fn receive_one(mut tx: quinn::SendStream, mut rx: quinn::RecvStream, dir: &Path, on: &On) -> Result<(), String> {
+/// `folders` maps the sender's top folder name to the new folder made for this connection.
+async fn receive_one(mut tx: quinn::SendStream, mut rx: quinn::RecvStream, dir: &Path, folders: &mut HashMap<String, String>, on: &On) -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();
     let cut = |_| "transfer interrupted".to_string();
     let mut l = [0u8; 2]; rx.read_exact(&mut l).await.map_err(cut)?;
     let n = u16::from_be_bytes(l) as usize;
-    if n > 1024 { return Err("bad file name".into()); }
+    if n > 4096 { return Err("bad file name".into()); }
     let mut name = vec![0u8; n]; rx.read_exact(&mut name).await.map_err(cut)?;
-    let name = safe_name(&String::from_utf8_lossy(&name));
+    let mut parts = safe_parts(&String::from_utf8_lossy(&name));
+    let name = parts.pop().unwrap_or_default();
     let mut s = [0u8; 8]; rx.read_exact(&mut s).await.map_err(cut)?;
     let size = u64::from_be_bytes(s);
     tokio::fs::create_dir_all(dir).await.map_err(e)?;
+    let mut dir = dir.to_path_buf();
+    if let Some(top) = parts.first().cloned() {
+        // A folder never merges into one that is already there.
+        let made = folders.entry(top.clone()).or_insert_with(|| free_path(&dir, &top).file_name().unwrap().to_string_lossy().into_owned());
+        dir.push(made);
+        dir.extend(&parts[1..]);
+        tokio::fs::create_dir_all(&dir).await.map_err(e)?;
+    }
     let part = dir.join(format!("{}.part", uuid::Uuid::new_v4().simple()));
     let copy = async {
         let mut f = tokio::fs::File::create(&part).await.map_err(e)?;
@@ -60,7 +78,7 @@ async fn receive_one(mut tx: quinn::SendStream, mut rx: quinn::RecvStream, dir: 
         f.flush().await.map_err(e)
     };
     if let Err(err) = copy.await { let _ = tokio::fs::remove_file(&part).await; return Err(err); }
-    let dest = free_path(dir, &name);
+    let dest = free_path(&dir, &name);
     tokio::fs::rename(&part, &dest).await.map_err(e)?;
     on("received", &dest.to_string_lossy());
     tx.write_all(&[0]).await.map_err(|e| e.to_string())?;
@@ -84,8 +102,9 @@ pub fn start_receiver(bind: &str, dir: PathBuf, on: On) -> Result<Handle, String
             let (dir, on) = (dir.clone(), on2.clone());
             tokio::spawn(async move {
                 let Ok(conn) = inc.await else { return };
+                let mut folders = HashMap::new();
                 while let Ok((tx, rx)) = conn.accept_bi().await {
-                    if let Err(e) = receive_one(tx, rx, &dir, &on).await { on("failed", &e); }
+                    if let Err(e) = receive_one(tx, rx, &dir, &mut folders, &on).await { on("failed", &e); }
                 }
             });
         }
@@ -94,22 +113,29 @@ pub fn start_receiver(bind: &str, dir: PathBuf, on: On) -> Result<Handle, String
     }))
 }
 
-/// Send one file to the paired device `to`. `addr` = None finds it on the network.
-pub async fn send_file(to: Fingerprint, path: &Path, addr: Option<SocketAddr>, progress: impl Fn(u64, u64)) -> Result<(), String> {
-    let meta = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?;
-    if !meta.is_file() { return Err("only files can be sent, not folders".into()); }
-    let name = path.file_name().ok_or("no file name")?.to_string_lossy().into_owned().into_bytes();
+const MAX_FILES: usize = 20_000;
+
+/// Files under `path` as (file, name to send). Links are skipped so nothing outside the folder is read.
+fn collect(path: &Path, rel: String, depth: u32, out: &mut Vec<(PathBuf, String, u64)>) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_file() {
+        if out.len() >= MAX_FILES { return Err(format!("too many files (over {MAX_FILES})")); }
+        out.push((path.into(), rel, meta.len()));
+    } else if meta.is_dir() && depth < 30 {
+        for e in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+            let e = e.map_err(|e| e.to_string())?;
+            collect(&e.path(), format!("{rel}/{}", e.file_name().to_string_lossy()), depth + 1, out)?;
+        }
+    }
+    Ok(())
+}
+
+async fn send_one(conn: &quinn::Connection, path: &Path, name: &str, size: u64, mut progress: impl FnMut(u64)) -> Result<(), String> {
     let mut file = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
-    let ep = quic::endpoint(&store::identity()?, Trust::pinned([to]), "0.0.0.0:0".parse().unwrap())?;
-    let cands = match addr { Some(a) => vec![a], None => discovery::find_async("files", None, Duration::from_secs(3)).await };
-    let mut conn = None;
-    for a in cands { if let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(4), quic::dial(&ep, a)).await { conn = Some(c); break } }
-    let conn = conn.ok_or("that device is not reachable (is OneDesk open on it?)")?;
     let (mut tx, mut rx) = conn.open_bi().await.map_err(|e| e.to_string())?;
     let io = |e: quinn::WriteError| e.to_string();
-    let size = meta.len();
     tx.write_all(&(name.len() as u16).to_be_bytes()).await.map_err(io)?;
-    tx.write_all(&name).await.map_err(io)?;
+    tx.write_all(name.as_bytes()).await.map_err(io)?;
     tx.write_all(&size.to_be_bytes()).await.map_err(io)?;
     let (mut sent, mut buf) = (0u64, vec![0u8; CHUNK]);
     while sent < size {
@@ -118,13 +144,31 @@ pub async fn send_file(to: Fingerprint, path: &Path, addr: Option<SocketAddr>, p
         if k == 0 { return Err("the file changed while sending".into()); }
         tx.write_all(&buf[..k]).await.map_err(io)?;
         sent += k as u64;
-        progress(sent, size);
+        progress(k as u64);
     }
     tx.finish().map_err(|e| e.to_string())?;
     let mut ack = [1u8];
     rx.read_exact(&mut ack).await.map_err(|_| "the other device did not confirm the file".to_string())?;
-    conn.close(0u32.into(), b""); ep.close(0u32.into(), b"");
     if ack[0] == 0 { Ok(()) } else { Err("the other device could not save the file".into()) }
+}
+
+/// Send a file or a whole folder to the paired device `to`. `addr` = None finds it on the network.
+pub async fn send_path(to: Fingerprint, path: &Path, addr: Option<SocketAddr>, progress: impl Fn(u64, u64)) -> Result<(), String> {
+    let top = path.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
+    let mut list = vec![];
+    collect(path, top, 0, &mut list)?;
+    if list.is_empty() { return Err("there are no files to send".into()); }
+    if list.iter().any(|f| f.1.len() > 4096) { return Err("a file path is too long".into()); }
+    let total: u64 = list.iter().map(|f| f.2).sum();
+    let ep = quic::endpoint(&store::identity()?, Trust::pinned([to]), "0.0.0.0:0".parse().unwrap())?;
+    let cands = match addr { Some(a) => vec![a], None => discovery::find_async("files", None, Duration::from_secs(3)).await };
+    let mut conn = None;
+    for a in cands { if let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(4), quic::dial(&ep, a)).await { conn = Some(c); break } }
+    let conn = conn.ok_or("that device is not reachable (is OneDesk open on it?)")?;
+    let mut sent = 0u64;
+    for (file, name, size) in &list { send_one(&conn, file, name, *size, |k| { sent += k; progress(sent, total); }).await?; }
+    conn.close(0u32.into(), b""); ep.close(0u32.into(), b"");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -159,11 +203,20 @@ mod tests {
         let _r = start_receiver("127.0.0.1:24871", out.clone(), Arc::new(move |s, p| if s == "received" { g2.lock().unwrap().push(p.into()) })).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         let addr = Some("127.0.0.1:24871".parse().unwrap());
-        for _ in 0..2 { send_file(me.fp, &src, addr, |_, _| {}).await.unwrap(); }
+        for _ in 0..2 { send_path(me.fp, &src, addr, |_, _| {}).await.unwrap(); }
         assert_eq!(std::fs::read(out.join("data.bin")).unwrap(), body);
         assert_eq!(std::fs::read(out.join("data (1).bin")).unwrap(), body);
         assert_eq!(got.lock().unwrap().len(), 2);
-        assert!(send_file(me.fp, &d, addr, |_, _| {}).await.is_err(), "folders are refused");
+        assert_eq!(safe_parts("../x/..\\..\\y"), ["x", "y"]);
+        let folder = d.join("Photos");
+        std::fs::create_dir_all(folder.join("2026")).unwrap();
+        std::fs::write(folder.join("a.txt"), b"a").unwrap();
+        std::fs::write(folder.join("2026").join("b.txt"), b"bb").unwrap();
+        for _ in 0..2 { send_path(me.fp, &folder, addr, |_, _| {}).await.unwrap(); }
+        for top in ["Photos", "Photos (1)"] {
+            assert_eq!(std::fs::read(out.join(top).join("a.txt")).unwrap(), b"a");
+            assert_eq!(std::fs::read(out.join(top).join("2026").join("b.txt")).unwrap(), b"bb");
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 }

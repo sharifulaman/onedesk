@@ -104,6 +104,22 @@ pub fn add_peer(fp: Fingerprint, label: &str) -> Result<(), String> {
 pub fn remove_peer(fp: &Fingerprint) -> Result<bool, String> {
     let mut p = peers_labelled(); let n = p.len(); p.retain(|x| &x.0 != fp); write_peers(&p)?; Ok(p.len() != n)
 }
+/// Network card addresses of paired devices, learned from their adverts (used by Wake-on-LAN).
+pub fn macs(fp: &Fingerprint) -> Vec<[u8; 6]> {
+    let key = hex(fp);
+    let text = fs::read_to_string(dir().join("macs.txt")).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once(' ')).find(|l| l.0 == key).map_or_else(Vec::new, |l| crate::wake::parse_macs(l.1))
+}
+pub fn set_macs(fp: &Fingerprint, list: &str) {
+    let clean: Vec<String> = crate::wake::parse_macs(list).iter().map(crate::wake::format_mac).collect();
+    if clean.is_empty() || macs(fp).iter().map(crate::wake::format_mac).eq(clean.iter().cloned()) { return; }
+    let key = hex(fp);
+    let p = dir().join("macs.txt");
+    let mut out: String = fs::read_to_string(&p).unwrap_or_default().lines().filter(|l| !l.starts_with(&key)).map(|l| format!("{l}\n")).collect();
+    out.push_str(&format!("{key} {}\n", clean.join(",")));
+    let _ = fs::write(p, out);
+}
+
 /// Display name of this device (shown to peers). Defaults to the computer name.
 pub fn device_name() -> String {
     if let Ok(n) = fs::read_to_string(dir().join("name.txt")) { let n = n.trim(); if !n.is_empty() { return n.to_string(); } }

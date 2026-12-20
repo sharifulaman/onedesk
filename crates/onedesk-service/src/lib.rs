@@ -6,6 +6,9 @@ pub mod task;
 pub mod screen;
 pub mod transfer;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod video;
+pub mod wake;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod sharing;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod clipboard;

@@ -11,7 +11,7 @@ use tokio::sync::Mutex as AsyncMutex;
 struct Active(Mutex<Option<tokio::task::AbortHandle>>);
 
 #[derive(Serialize)]
-struct Peer { fp: String, label: String }
+struct Peer { fp: String, label: String, can_wake: bool }
 
 #[derive(Serialize, Clone)]
 struct PairResult { ok: bool, fp: Option<String>, name: Option<String>, error: Option<String> }
@@ -20,7 +20,7 @@ struct PairResult { ok: bool, fp: Option<String>, name: Option<String>, error: O
 fn my_fingerprint() -> Result<String, String> { Ok(store::hex(&store::identity()?.fp)) }
 
 #[tauri::command]
-fn list_peers() -> Vec<Peer> { store::peers_labelled().into_iter().map(|(f, l)| Peer { fp: store::hex(&f), label: l }).collect() }
+fn list_peers() -> Vec<Peer> { store::peers_labelled().into_iter().map(|(f, l)| Peer { fp: store::hex(&f), label: l, can_wake: !store::macs(&f).is_empty() }).collect() }
 
 #[tauri::command]
 fn remove_peer(fp: String) -> Result<bool, String> {
@@ -197,13 +197,13 @@ fn emit_state(app: &tauri::AppHandle, event: &'static str, role: &str) -> onedes
 
 /// Send this PC's screen to a paired device (mirror). State arrives as "screen-host-state".
 #[tauri::command]
-fn start_screen_host(app: tauri::AppHandle, st: State<'_, Screen>, monitor: Option<usize>, control: bool) -> Result<(), String> {
+fn start_screen_host(app: tauri::AppHandle, st: State<'_, Screen>, monitor: Option<usize>, control: bool, h264: bool) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    { let _ = (&app, &st, &monitor, &control); return Err("Screen sharing runs on a PC.".into()); }
+    { let _ = (&app, &st, &monitor, &control, &h264); return Err("Screen sharing runs on a PC.".into()); }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         *st.host.lock().unwrap() = None;
-        let h = onedesk_service::screen::start_host("0.0.0.0:24803", 15, monitor, control, emit_state(&app, "screen-host-state", "host"))?;
+        let h = onedesk_service::screen::start_host("0.0.0.0:24803", 15, monitor, control, h264, emit_state(&app, "screen-host-state", "host"))?;
         *st.host.lock().unwrap() = Some(Box::new(h));
         Ok(())
     }
@@ -267,6 +267,22 @@ fn set_file_receiving(app: tauri::AppHandle, st: State<'_, Services>, on: bool) 
     Ok(())
 }
 
+/// Wake a sleeping paired PC (it must have Wake-on-LAN switched on).
+#[tauri::command]
+fn wake_device(fp: String) -> Result<(), String> { onedesk_service::wake::wake(&store::parse_fp(&fp).ok_or("bad fingerprint")?) }
+
+/// Folder chooser; returns the picked folders.
+#[tauri::command]
+async fn pick_folders(app: tauri::AppHandle) -> Vec<String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { let _ = app; Vec::new() }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        app.dialog().file().blocking_pick_folders().unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect()
+    }
+}
+
 #[tauri::command]
 async fn send_files(app: tauri::AppHandle, fp: String, paths: Vec<String>) -> Result<(), String> {
     let to = store::parse_fp(&fp).ok_or("bad fingerprint")?;
@@ -275,7 +291,7 @@ async fn send_files(app: tauri::AppHandle, fp: String, paths: Vec<String>) -> Re
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
         let state = |state: &str, detail: String| { let _ = app.emit("file-state", ShareState { role: "send".into(), state: state.into(), detail }); };
         let shown = std::sync::atomic::AtomicU64::new(101);
-        onedesk_service::transfer::send_file(to, &path, None, |sent, total| {
+        onedesk_service::transfer::send_path(to, &path, None, |sent, total| {
             let pct = sent * 100 / total.max(1);
             if shown.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct { state("sending", format!("{pct}\t{name}")); }
         }).await.map_err(|e| { state("failed", format!("{name}: {e}")); e })?;
@@ -391,7 +407,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![my_fingerprint, get_device_name, set_device_name, nearby, list_peers, remove_peer, start_pairing, pair_with, start_sharing, stop_sharing, sharing_status, capabilities,
             start_screen_host, stop_screen_host, start_screen_view, stop_screen_view, screen_input, list_monitors,
-            set_file_receiving, send_files, pick_files, set_remote_receiving, set_close_to_tray, set_autostart,
+            set_file_receiving, send_files, pick_files, pick_folders, wake_device, set_remote_receiving, set_close_to_tray, set_autostart,
             remote_connect, remote_disconnect, remote_status, remote_move, remote_button, remote_scroll, remote_key])
         .run(tauri::generate_context!())
         .expect("error while running OneDesk");

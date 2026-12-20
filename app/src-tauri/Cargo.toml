@@ -19,3 +19,7 @@ base64 = "0.23.1"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
+
+# The video encoder is unusably slow when built without optimisation.
+[profile.dev.package.openh264-sys2]
+opt-level = 3

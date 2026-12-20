@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, inTauri, NearbyDev, Peer } from "../api";
+import { api, system, inTauri, NearbyDev, Peer } from "../api";
 import { useStore } from "../store/useStore";
 import { Icon, ICONS } from "../components/ui";
 
@@ -122,6 +122,7 @@ export function Devices() {
           {peers.map((p) => (
             <div key={p.fp} className="peer">
               <div className="col" style={{ minWidth: 0 }}><b style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{p.label}</b><span style={{ fontSize: 12, color: online(p) ? "#15803D" : "var(--mute)" }}>{online(p) ? "Connected" : "Offline"}</span></div>
+              {!online(p) && p.can_wake && <button className="btn soft" style={{ height: 36, padding: "0 14px", fontSize: 12, marginLeft: "auto", marginRight: 6 }} title="Needs Wake-on-LAN switched on in that PC" onClick={() => system.wake(p.fp).then(() => setMsg({ ok: true, text: `Wake signal sent to ${p.label}.` }), (e) => setMsg({ ok: false, text: String(e) }))}>Wake</button>}
               <button className="btn danger" style={{ height: 36, padding: "0 14px", fontSize: 12 }} onClick={() => confirm(`Remove ${p.label}? Restart the host to apply.`) && api.removePeer(p.fp).then(refresh)}>Remove</button>
             </div>
           ))}

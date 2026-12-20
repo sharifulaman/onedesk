@@ -3,3 +3,7 @@ resolver = "2"
 members = ["crates/onedesk-proto","crates/onedesk-core","crates/onedesk-service","crates/onedesk-net","crates/onedesk-input","crates/onedesk-cli"]
 # app/src-tauri is built by the Tauri CLI (needs system WebView2); kept out of the workspace on purpose.
 exclude = ["app/src-tauri"]
+
+# The video encoder is unusably slow when built without optimisation.
+[profile.dev.package.openh264-sys2]
+opt-level = 3

@@ -3,7 +3,7 @@
 //! `start_client` runs on each PC that receives.
 //! Each runs on its own thread (the input backends are not Send) and is stopped by dropping the Handle.
 use crate::{clipboard::Clip, discovery, store, task::{run_thread, Handle, On}};
-use onedesk_core::{Action, Focus, Neighbor, Router, Side};
+use onedesk_core::{Action, Focus, Neighbor, Rect, Router, Side};
 use onedesk_input::{keys, rdev::{EventType as E, Key}, to_msg};
 use onedesk_net::{pairing::Fingerprint, quic::{self, Trust}};
 use onedesk_proto::{Msg, Os, ScreenInfo, PROTOCOL_VERSION};
@@ -115,8 +115,7 @@ fn start_grab() {
                 Focus::Local => {
                     let E::MouseMove { x, y } = ev else { return false };
                     if s.paused { return false; }
-                    let at_edge = *x <= 0.0 || *y <= 0.0 || *x >= hw - 1.0 || *y >= hh - 1.0;
-                    if at_edge && ((s.opts.ctrl_to_cross && !ctrl) || (s.opts.pause_fullscreen && fullscreen_app())) {
+                    if s.router.at_edge(*x, *y) && ((s.opts.ctrl_to_cross && !ctrl) || (s.opts.pause_fullscreen && fullscreen_app())) {
                         s.router.force_local(); // also restarts the switch delay
                         return false;
                     }
@@ -183,7 +182,9 @@ pub fn start_host(bind: &str, opts: HostOpts, on: On) -> Result<Handle, String> 
         let (hw, hh) = onedesk_input::display_size();
         static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *session() = Some(Session { router: Router::new(hw, hh, vec![], opts.delay_ms), txs: BTreeMap::new(), on: on2.clone(), opts: opts.clone(), paused: false, generation });
+        let mut router = Router::new(hw, hh, vec![], opts.delay_ms);
+        router.set_screens(xcap::Monitor::all().unwrap_or_default().iter().filter_map(|m| Some(Rect { x: m.x().ok()? as f64, y: m.y().ok()? as f64, w: m.width().ok()? as f64, h: m.height().ok()? as f64 })).collect());
+        *session() = Some(Session { router, txs: BTreeMap::new(), on: on2.clone(), opts: opts.clone(), paused: false, generation });
         on2("listening", "");
         let (etx, mut erx) = mpsc::unbounded_channel::<Event>();
         let mut peers: BTreeMap<u32, Peer> = BTreeMap::new();

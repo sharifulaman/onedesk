@@ -29,7 +29,7 @@ export function Files({ go }: { go: (t: Tab) => void }) {
     <main className="col" style={{ gap: 18, flex: 1 }}>
       <section className="card col" style={{ padding: 26, gap: 16 }}>
         <div className="col" style={{ gap: 6 }}>
-          <h1 className="h1">Send files</h1>
+          <h1 className="h1">Send files and folders</h1>
           <span className="sub">Drop files onto this window, or choose them. They go straight to the other device, encrypted.</span>
         </div>
         {!peers.length ? (
@@ -42,8 +42,9 @@ export function Files({ go }: { go: (t: Tab) => void }) {
               </select>
             </label>
             <button className="add" style={{ minHeight: 140, width: "100%" }} onClick={() => files.pick().then(send)}>
-              <Icon d={ICONS.file} size={24} />Drop files here or click to choose
+              <Icon d={ICONS.file} size={24} />Drop files or folders here, or click to choose files
             </button>
+            <button className="btn soft" style={{ alignSelf: "flex-start" }} onClick={() => files.pickFolders().then(send)}>Choose a folder</button>
           </>
         )}
         {(err || shareError) && <span role="alert" style={{ color: "var(--danger)", fontWeight: 600, fontSize: 13 }}>{err || shareError}</span>}
