@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { screen, share, ShareState } from "../api";
+import { screen, share, Monitor, ShareState } from "../api";
+import { CODE_TO_HID } from "../keys";
+import { Check } from "./ui";
 import { useStore } from "../store/useStore";
 
 const IDLE: ShareState = { role: "", state: "", detail: "" };
@@ -15,9 +17,15 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
   const [fps, setFps] = useState(0);
   const img = useRef<HTMLImageElement>(null);
   const frames = useRef(0);
+  const [monitors, setMonitors] = useState<Monitor[]>([]);
+  const [monitor, setMonitor] = useState<number | null>(null);
+  const [allow, setAllow] = useState(false);
+  const [control, setControl] = useState(false);
+  const seq = useRef(0);
 
   useEffect(() => {
     share.canShare().then(setCanHost);
+    screen.monitors().then(setMonitors);
     const offs: Array<() => void> = []; let dead = false;
     const keep = (p: Promise<() => void>) => p.then((f) => (dead ? f() : offs.push(f)));
     keep(screen.onHostState((s) => { setHost(s); setErr(s.state === "error" ? s.detail : ""); }));
@@ -26,6 +34,25 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
     const t = setInterval(() => { setFps(frames.current); frames.current = 0; }, 1000);
     return () => { dead = true; offs.forEach((f) => f()); clearInterval(t); };
   }, []);
+
+  // Controlling the viewed PC (it ignores all of this unless it allows control).
+  const at = (e: React.PointerEvent) => {
+    const r = img.current!.getBoundingClientRect();
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+  };
+  const BUTTONS = ["Left", "Middle", "Right", "Back", "Forward"] as const;
+  const press = (e: React.PointerEvent, down: boolean) => {
+    if (!control) return;
+    e.preventDefault();
+    if (down) { img.current?.focus(); img.current?.setPointerCapture(e.pointerId); screen.input({ MouseAbs: { ...at(e), seq: ++seq.current } }); }
+    const button = BUTTONS[e.button]; if (button) screen.input({ MouseButton: { button, down } });
+  };
+  const key = (e: React.KeyboardEvent, down: boolean) => {
+    const code = CODE_TO_HID[e.code];
+    if (!control || code === undefined) return;
+    e.preventDefault();
+    screen.input({ Key: { code, down, mods: 0 } });
+  };
 
   const run = (f: () => Promise<void>) => { setErr(""); f().catch((e) => setErr(String(e))); };
   const viewing = live(view), hosting = live(host);
@@ -46,7 +73,15 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
             <div className="card col" style={{ padding: 18, gap: 10, flex: "1 1 260px", background: "var(--soft)", boxShadow: "none" }}>
               <b>Show this PC's screen</b>
               <span className="sub" style={{ fontSize: 13 }}>Other devices then tap “View a screen”.</span>
-              {hosting ? <button className="btn danger" onClick={() => run(screen.stopHost)}>Stop</button> : <button className="btn ind" onClick={() => run(screen.startHost)}>Start showing</button>}
+              {monitors.length > 1 && (
+                <label className="sub" style={{ fontSize: 13 }}>Screen{" "}
+                  <select className="sel" disabled={hosting} value={monitor ?? ""} onChange={(e) => setMonitor(e.target.value === "" ? null : +e.target.value)}>
+                    <option value="">Main</option>
+                    {monitors.map((m, i) => <option key={i} value={i}>{m.name} ({m.width}×{m.height})</option>)}
+                  </select>
+                </label>)}
+              <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 13 }}>Let the viewer control this PC<Check checked={allow} onChange={(v) => !hosting && setAllow(v)} /></label>
+              {hosting ? <button className="btn danger" onClick={() => run(screen.stopHost)}>Stop</button> : <button className="btn ind" onClick={() => run(() => screen.startHost(monitor, allow))}>Start showing</button>}
               {hostLabel && <span role="status" style={{ fontSize: 13, fontWeight: 600, color: host.state === "connected" ? "#15803D" : "var(--sub)" }}>{hostLabel}</span>}
             </div>)}
           <div className="card col" style={{ padding: 18, gap: 10, flex: "1 1 260px", background: "var(--soft)", boxShadow: "none" }}>
@@ -57,8 +92,16 @@ export function ScreenShare({ onAdd }: { onAdd: () => void }) {
           </div>
         </div>)}
       {err && <div role="alert" style={{ fontSize: 13, fontWeight: 600, color: "var(--danger)" }}>{err}</div>}
-      <div className="mirror" style={{ display: view.state === "connected" ? "flex" : "none" }}>
-        <img ref={img} alt="Remote screen" style={{ maxWidth: "100%", maxHeight: "70vh", borderRadius: 12, background: "#0F172A" }} />
+      <div className="mirror col" style={{ display: view.state === "connected" ? "flex" : "none", gap: 10, alignItems: "center" }}>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>Control this screen (the other PC must allow it)<Check checked={control} onChange={(v) => { setControl(v); screen.input(v ? { Enter: { x: 0.5, y: 0.5 } } : "Leave"); }} /></label>
+        <img ref={img} alt="Remote screen" tabIndex={0} draggable={false}
+          onPointerMove={(e) => control && screen.input({ MouseAbs: { ...at(e), seq: ++seq.current } })}
+          onPointerDown={(e) => press(e, true)} onPointerUp={(e) => press(e, false)}
+          onWheel={(e) => control && screen.input({ Scroll: { dx: Math.sign(e.deltaX), dy: -Math.sign(e.deltaY) } })}
+          onContextMenu={(e) => control && e.preventDefault()}
+          onKeyDown={(e) => key(e, true)} onKeyUp={(e) => key(e, false)}
+          onBlur={() => { if (control) { screen.input("Leave"); screen.input({ Enter: { x: 0.5, y: 0.5 } }); } }}
+          style={{ maxWidth: "100%", maxHeight: "70vh", borderRadius: 12, background: "#0F172A", touchAction: control ? "none" : undefined, cursor: control ? "crosshair" : undefined }} />
       </div>
     </section>
   );

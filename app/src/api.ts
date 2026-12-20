@@ -1,6 +1,7 @@
 // Bridge to the Rust core. Outside Tauri (plain `npm run dev` in a browser) every call is mocked.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export type Peer = { fp: string; label: string };
@@ -29,17 +30,51 @@ export const remote = {
 };
 
 export type ShareState = { role: string; state: string; detail: string };
+export type ShareOpts = { layout?: [string, string][]; addr?: string; clipboard?: boolean; delayMs?: number; ctrlToCross?: boolean; pauseFullscreen?: boolean };
+const events = (name: string) => (cb: (s: ShareState) => void): Promise<() => void> => (inTauri ? listen<ShareState>(name, (e) => cb(e.payload)) : Promise.resolve(() => {}));
+
 export const share = {
   canShare: (): Promise<boolean> => (inTauri ? invoke<{ share: boolean }>("capabilities").then((c) => c.share) : Promise.resolve(true)),
-  start: (role: "host" | "client", side: string, addr?: string, clipboard = true): Promise<void> =>
-    inTauri ? invoke("start_sharing", { role, side, addr: addr || null, clipboard }) : Promise.reject("Demo mode: run inside the OneDesk desktop app."),
+  start: (role: "host" | "client", opts: ShareOpts): Promise<void> =>
+    inTauri ? invoke("start_sharing", { role, opts }) : Promise.reject("Demo mode: run inside the OneDesk desktop app."),
   stop: (): Promise<void> => ifTauri("stop_sharing", {}, undefined),
   status: (): Promise<ShareState> => ifTauri("sharing_status", {}, { role: "", state: "", detail: "" }),
-  onState: async (cb: (s: ShareState) => void): Promise<() => void> => (inTauri ? listen<ShareState>("share-state", (e) => cb(e.payload)) : () => {}),
+  onState: events("share-state"),
 };
 
+export const files = {
+  receiving: (on: boolean): Promise<void> => ifTauri("set_file_receiving", { on }, undefined),
+  pick: (): Promise<string[]> => ifTauri("pick_files", {}, []),
+  send: (fp: string, paths: string[]): Promise<void> => (inTauri ? invoke("send_files", { fp, paths }) : Promise.reject("Demo mode: run inside the OneDesk app.")),
+  onState: events("file-state"),
+  /** Files dragged onto the window. */
+  onDrop: (cb: (paths: string[]) => void): Promise<() => void> =>
+    inTauri ? getCurrentWebview().onDragDropEvent((e) => { if (e.payload.type === "drop") cb(e.payload.paths); }) : Promise.resolve(() => {}),
+};
+
+export const receive = {
+  set: (on: boolean): Promise<void> => ifTauri("set_remote_receiving", { on }, undefined),
+  onState: events("receive-state"),
+};
+
+export const system = {
+  autostart: (on: boolean): Promise<void> => ifTauri("set_autostart", { on }, undefined),
+  closeToTray: (on: boolean): Promise<void> => ifTauri("set_close_to_tray", { on }, undefined),
+};
+
+export type Monitor = { name: string; width: number; height: number; primary: boolean };
+export type Input =
+  | "Leave"
+  | { Enter: { x: number; y: number } }
+  | { MouseAbs: { x: number; y: number; seq: number } }
+  | { MouseButton: { button: "Left" | "Right" | "Middle" | "Back" | "Forward"; down: boolean } }
+  | { Scroll: { dx: number; dy: number } }
+  | { Key: { code: number; down: boolean; mods: number } };
+
 export const screen = {
-  startHost: (): Promise<void> => (inTauri ? invoke("start_screen_host") : Promise.reject("Demo mode: run inside the OneDesk desktop app.")),
+  startHost: (monitor: number | null, control: boolean): Promise<void> => (inTauri ? invoke("start_screen_host", { monitor, control }) : Promise.reject("Demo mode: run inside the OneDesk desktop app.")),
+  monitors: (): Promise<Monitor[]> => ifTauri("list_monitors", {}, []),
+  input: (msg: Input): Promise<void> => ifTauri("screen_input", { msg }, undefined),
   stopHost: (): Promise<void> => ifTauri("stop_screen_host", {}, undefined),
   startView: (addr?: string): Promise<void> => (inTauri ? invoke("start_screen_view", { addr: addr || null }) : Promise.reject("Demo mode: run inside the OneDesk app.")),
   stopView: (): Promise<void> => ifTauri("stop_screen_view", {}, undefined),

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Lets the UI listen for events (pairing, sharing, files, screen) and receive dropped files.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

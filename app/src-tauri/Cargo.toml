@@ -15,3 +15,7 @@ tokio = { version = "1", features = ["rt", "time", "sync"] }
 onedesk-service = { path = "../../crates/onedesk-service" }
 onedesk-proto = { path = "../../crates/onedesk-proto" }
 base64 = "0.23.1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"

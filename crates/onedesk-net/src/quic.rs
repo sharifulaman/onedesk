@@ -33,6 +33,8 @@ impl Trust {
     pub fn pinned(fps: impl IntoIterator<Item = Fingerprint>) -> Self { Self { pins: Arc::new(RwLock::new(fps.into_iter().collect())), open: false } }
     pub fn pairing_mode() -> Self { Self { pins: Default::default(), open: true } }
     pub fn add(&self, fp: Fingerprint) { self.pins.write().unwrap().insert(fp); }
+    /// Replace the whole list, so pairing and removing devices apply without a restart.
+    pub fn set(&self, fps: impl IntoIterator<Item = Fingerprint>) { *self.pins.write().unwrap() = fps.into_iter().collect(); }
     fn check(&self, c: &CertificateDer) -> Result<(), TlsError> {
         if self.open || self.pins.read().unwrap().contains(&fingerprint(c)) { Ok(()) }
         else { Err(TlsError::General("unpaired device".into())) }
@@ -74,8 +76,16 @@ pub fn endpoint(id: &Identity, trust: Trust, bind: SocketAddr) -> Result<Endpoin
         .with_client_cert_verifier(Arc::new(CV(Trust2(trust.clone()), p.clone()))).with_single_cert(c.clone(), k.clone_key()).map_err(|e| e.to_string())?;
     let cc = rustls::ClientConfig::builder_with_provider(p.clone()).with_safe_default_protocol_versions().map_err(|e| e.to_string())?
         .dangerous().with_custom_certificate_verifier(Arc::new(SV(Trust2(trust), p))).with_client_auth_cert(c, k).map_err(|e| e.to_string())?;
-    let mut ep = Endpoint::server(ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(sc).map_err(|e| e.to_string())?)), bind).map_err(|e| e.to_string())?;
-    ep.set_default_client_config(ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(cc).map_err(|e| e.to_string())?)));
+    // Without pings an idle link (nobody typing) is dropped by QUIC's idle timeout.
+    let mut transport = quinn::TransportConfig::default();
+    transport.keep_alive_interval(Some(std::time::Duration::from_secs(4)));
+    let transport = Arc::new(transport);
+    let mut server = ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(sc).map_err(|e| e.to_string())?));
+    server.transport_config(transport.clone());
+    let mut client = ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(cc).map_err(|e| e.to_string())?));
+    client.transport_config(transport);
+    let mut ep = Endpoint::server(server, bind).map_err(|e| e.to_string())?;
+    ep.set_default_client_config(client);
     Ok(ep)
 }
 

@@ -76,7 +76,7 @@ export function Remote() {
     <main className="col" style={{ gap: 14, flex: 1 }}>
       <section className="card col" style={{ padding: 20, gap: 12 }}>
         <h1 className="h1" style={{ fontSize: 24 }}>Phone as remote</h1>
-        <span className="sub">Use this device as a touchpad and keyboard for a paired PC running <code>onedesk receive</code>. It is found automatically on the same Wi-Fi.</span>
+        <span className="sub">Use this device as a touchpad and keyboard for a paired PC. On that PC, turn on Settings › “Let a paired phone control this PC”.</span>
         {!on ? (
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
             <input value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="Leave empty to find your PC automatically" inputMode="url" aria-label="PC address"

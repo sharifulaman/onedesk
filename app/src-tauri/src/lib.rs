@@ -130,25 +130,38 @@ struct ShareState { role: String, state: String, detail: String }
 #[derive(Default)]
 struct Sharing { handle: Mutex<Option<Box<dyn std::any::Any + Send>>>, last: Mutex<ShareState> }
 
-/// Start sharing: role "host" (this PC's keyboard/mouse go to the other PC) or "client" (this PC receives).
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ShareOpts { side: Option<String>, addr: Option<String>, clipboard: Option<bool>, delay_ms: Option<u64>, ctrl_to_cross: bool, pause_fullscreen: Option<bool>, layout: Vec<(String, String)> }
+
+/// Start sharing: role "host" (this PC's keyboard/mouse go to the others) or "client" (this PC receives).
 #[tauri::command]
-fn start_sharing(app: tauri::AppHandle, st: State<'_, Sharing>, role: String, side: Option<String>, addr: Option<String>, clipboard: Option<bool>) -> Result<(), String> {
+fn start_sharing(app: tauri::AppHandle, st: State<'_, Sharing>, role: String, opts: Option<ShareOpts>) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    { let _ = (&app, &st, &role, &side, &addr, &clipboard); return Err("Sharing a keyboard and mouse runs on a PC. Use Remote on a phone.".into()); }
+    { let _ = (&app, &st, &role, &opts); return Err("Sharing a keyboard and mouse runs on a PC. Use Remote on a phone.".into()); }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         use onedesk_service::sharing;
+        let o = opts.unwrap_or_default();
         *st.handle.lock().unwrap() = None; // stops any previous session
         let a = app.clone();
         let r = role.clone();
         let on: onedesk_service::task::On = std::sync::Arc::new(move |state, detail| {
             let s = ShareState { role: r.clone(), state: state.into(), detail: detail.into() };
-            if !state.starts_with("clip-") { *a.state::<Sharing>().last.lock().unwrap() = s.clone(); }
+            // Only connection states are remembered; clipboard and hotkey notices are one-off.
+            if matches!(state, "listening" | "searching" | "connected" | "disconnected" | "error" | "stopped") { *a.state::<Sharing>().last.lock().unwrap() = s.clone(); }
             let _ = a.emit("share-state", s);
         });
         let h = match role.as_str() {
-            "host" => sharing::start_host("0.0.0.0:24802", sharing::parse_side(side.as_deref().unwrap_or("right")), clipboard.unwrap_or(true), on)?,
-            "client" => sharing::start_client(addr.as_deref().unwrap_or(""), clipboard.unwrap_or(true), on)?,
+            "host" => sharing::start_host("0.0.0.0:24802", sharing::HostOpts {
+                side: sharing::parse_side(o.side.as_deref().unwrap_or("right")),
+                layout: o.layout.iter().filter_map(|(f, s)| Some((store::parse_fp(f)?, sharing::parse_side(s)))).collect(),
+                delay_ms: o.delay_ms.unwrap_or(150).min(2000),
+                ctrl_to_cross: o.ctrl_to_cross,
+                clipboard: o.clipboard.unwrap_or(true),
+                pause_fullscreen: o.pause_fullscreen.unwrap_or(true),
+            }, on)?,
+            "client" => sharing::start_client(o.addr.as_deref().unwrap_or(""), o.clipboard.unwrap_or(true), on)?,
             _ => return Err("role must be host or client".into()),
         };
         *st.handle.lock().unwrap() = Some(Box::new(h));
@@ -175,7 +188,7 @@ fn capabilities() -> Caps { Caps { share: cfg!(not(any(target_os = "android", ta
 
 
 #[derive(Default)]
-struct Screen { host: Mutex<Option<Box<dyn std::any::Any + Send>>>, view: Mutex<Option<Box<dyn std::any::Any + Send>>> }
+struct Screen { host: Mutex<Option<Box<dyn std::any::Any + Send>>>, view: Mutex<Option<Box<dyn std::any::Any + Send>>>, input: Mutex<Option<tokio::sync::mpsc::UnboundedSender<onedesk_proto::Msg>>> }
 
 fn emit_state(app: &tauri::AppHandle, event: &'static str, role: &str) -> onedesk_service::task::On {
     let a = app.clone(); let role = role.to_string();
@@ -184,13 +197,13 @@ fn emit_state(app: &tauri::AppHandle, event: &'static str, role: &str) -> onedes
 
 /// Send this PC's screen to a paired device (mirror). State arrives as "screen-host-state".
 #[tauri::command]
-fn start_screen_host(app: tauri::AppHandle, st: State<'_, Screen>) -> Result<(), String> {
+fn start_screen_host(app: tauri::AppHandle, st: State<'_, Screen>, monitor: Option<usize>, control: bool) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    { let _ = (&app, &st); return Err("Screen sharing runs on a PC.".into()); }
+    { let _ = (&app, &st, &monitor, &control); return Err("Screen sharing runs on a PC.".into()); }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         *st.host.lock().unwrap() = None;
-        let h = onedesk_service::screen::start_host("0.0.0.0:24803", 15, emit_state(&app, "screen-host-state", "host"))?;
+        let h = onedesk_service::screen::start_host("0.0.0.0:24803", 15, monitor, control, emit_state(&app, "screen-host-state", "host"))?;
         *st.host.lock().unwrap() = Some(Box::new(h));
         Ok(())
     }
@@ -211,10 +224,132 @@ fn start_screen_view(app: tauri::AppHandle, st: State<'_, Screen>, addr: Option<
     let on_frame: onedesk_service::screen::OnFrame = std::sync::Arc::new(move |jpg| {
         let _ = a.emit("screen-frame", base64::engine::general_purpose::STANDARD.encode(jpg));
     });
-    let h = onedesk_service::screen::start_view(addr.as_deref().unwrap_or(""), emit_state(&app, "screen-view-state", "view"), on_frame)?;
+    let (h, input) = onedesk_service::screen::start_view(addr.as_deref().unwrap_or(""), emit_state(&app, "screen-view-state", "view"), on_frame)?;
     *st.view.lock().unwrap() = Some(Box::new(h));
+    *st.input.lock().unwrap() = Some(input);
     Ok(())
 }
+
+/// Mouse/keyboard from the viewer to the PC being viewed (it ignores this unless it allows control).
+#[tauri::command]
+fn screen_input(st: State<'_, Screen>, msg: onedesk_proto::Msg) -> Result<(), String> {
+    if !onedesk_service::screen::is_input(&msg) { return Err("not an input message".into()); }
+    if let Some(tx) = st.input.lock().unwrap().as_ref() { let _ = tx.send(msg); }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct MonitorDto { name: String, width: u32, height: u32, primary: bool }
+
+#[tauri::command]
+fn list_monitors() -> Vec<MonitorDto> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { Vec::new() }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    { onedesk_service::screen::monitors().into_iter().map(|m| MonitorDto { name: m.name, width: m.width, height: m.height, primary: m.primary }).collect() }
+}
+
+#[derive(Default)]
+struct Services { files: Mutex<Option<onedesk_service::task::Handle>>, receive: Mutex<Option<onedesk_service::task::Handle>>, close_to_tray: std::sync::atomic::AtomicBool }
+
+fn files_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+    app.path().download_dir().map(|d| d.join("OneDesk")).unwrap_or_else(|_| onedesk_service::transfer::downloads())
+}
+
+/// Accept files from paired devices. State arrives as "file-state".
+#[tauri::command]
+fn set_file_receiving(app: tauri::AppHandle, st: State<'_, Services>, on: bool) -> Result<(), String> {
+    let mut h = st.files.lock().unwrap();
+    if !on { *h = None; return Ok(()); }
+    if h.is_none() {
+        *h = Some(onedesk_service::transfer::start_receiver(&format!("0.0.0.0:{}", onedesk_service::transfer::PORT), files_dir(&app), emit_state(&app, "file-state", "receive"))?);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_files(app: tauri::AppHandle, fp: String, paths: Vec<String>) -> Result<(), String> {
+    let to = store::parse_fp(&fp).ok_or("bad fingerprint")?;
+    for p in paths {
+        let path = std::path::PathBuf::from(&p);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+        let state = |state: &str, detail: String| { let _ = app.emit("file-state", ShareState { role: "send".into(), state: state.into(), detail }); };
+        let shown = std::sync::atomic::AtomicU64::new(101);
+        onedesk_service::transfer::send_file(to, &path, None, |sent, total| {
+            let pct = sent * 100 / total.max(1);
+            if shown.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct { state("sending", format!("{pct}\t{name}")); }
+        }).await.map_err(|e| { state("failed", format!("{name}: {e}")); e })?;
+        state("sent", name.clone());
+    }
+    Ok(())
+}
+
+/// File chooser; returns the picked paths.
+#[tauri::command]
+async fn pick_files(app: tauri::AppHandle) -> Vec<String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { let _ = app; Vec::new() }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        app.dialog().file().blocking_pick_files().unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect()
+    }
+}
+
+/// Let paired phones control this PC (the Remote tab on the phone). State arrives as "receive-state".
+#[tauri::command]
+fn set_remote_receiving(app: tauri::AppHandle, st: State<'_, Services>, on: bool) -> Result<(), String> {
+    let mut h = st.receive.lock().unwrap();
+    *h = None;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { let _ = &app; if on { return Err("Only a PC can be controlled.".into()); } }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if on { *h = Some(onedesk_service::remote::start_receive("0.0.0.0:24801", emit_state(&app, "receive-state", "receive"))?); }
+    let _ = app.emit("receive-state", ShareState { role: "receive".into(), state: if on { "listening" } else { "stopped" }.into(), detail: String::new() });
+    Ok(())
+}
+
+#[tauri::command]
+fn set_close_to_tray(st: State<'_, Services>, on: bool) { st.close_to_tray.store(on, std::sync::atomic::Ordering::Relaxed); }
+
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    { let _ = (app, on); Ok(()) }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let m = app.autolaunch();
+        if m.is_enabled().map_err(|e| e.to_string())? == on { return Ok(()); }
+        if on { m.enable() } else { m.disable() }.map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn tray(app: &mut tauri::App) -> tauri::Result<()> {
+    use tauri::{menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
+    let show = |app: &tauri::AppHandle| if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); };
+    let menu = Menu::with_items(app, &[
+        &MenuItem::with_id(app, "open", "Open OneDesk", true, None::<&str>)?,
+        &MenuItem::with_id(app, "stop", "Stop sharing", true, None::<&str>)?,
+        &MenuItem::with_id(app, "quit", "Quit OneDesk", true, None::<&str>)?,
+    ])?;
+    let mut b = TrayIconBuilder::new().tooltip("OneDesk").menu(&menu).show_menu_on_left_click(false)
+        .on_menu_event(move |app, e| match e.id().as_ref() {
+            "open" => show(app),
+            "stop" => stop_sharing(app.clone(), app.state::<Sharing>()),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(move |t, e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { show(t.app_handle()) });
+    if let Some(icon) = app.default_window_icon() { b = b.icon(icon.clone()); }
+    b.build(app)?;
+    // Without a tray there would be no way back, so hide-on-close is only turned on once the tray exists.
+    app.state::<Services>().close_to_tray.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+
 
 #[tauri::command]
 fn stop_screen_view(app: tauri::AppHandle, st: State<'_, Screen>) {
@@ -224,11 +359,25 @@ fn stop_screen_view(app: tauri::AppHandle, st: State<'_, Screen>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None));
+    builder
         .manage(Active::default())
         .manage(RemoteState::default())
         .manage(Sharing::default())
         .manage(Screen::default())
+        .manage(Services::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<Services>().close_to_tray.load(std::sync::atomic::Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .manage(Presence(Mutex::new(None)))
         .setup(|app| {
             // Android/iOS have no APPDATA/HOME: keep identity + paired devices in the app's private data dir.
@@ -236,10 +385,13 @@ pub fn run() {
             // Appear in other devices' "Nearby" list (non-fatal if the network blocks multicast).
             let ad = onedesk_service::discovery::advertise("app", 24800, None).ok();
             *app.state::<Presence>().0.lock().unwrap() = ad;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Err(e) = tray(app) { eprintln!("tray unavailable: {e}"); }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![my_fingerprint, get_device_name, set_device_name, nearby, list_peers, remove_peer, start_pairing, pair_with, start_sharing, stop_sharing, sharing_status, capabilities,
-            start_screen_host, stop_screen_host, start_screen_view, stop_screen_view,
+            start_screen_host, stop_screen_host, start_screen_view, stop_screen_view, screen_input, list_monitors,
+            set_file_receiving, send_files, pick_files, set_remote_receiving, set_close_to_tray, set_autostart,
             remote_connect, remote_disconnect, remote_status, remote_move, remote_button, remote_scroll, remote_key])
         .run(tauri::generate_context!())
         .expect("error while running OneDesk");

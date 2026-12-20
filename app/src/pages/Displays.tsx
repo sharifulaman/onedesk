@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useStore } from "../store/useStore";
 import { useDevices } from "../hooks";
 import { inTauri } from "../api";
 import { Seg } from "../components/ui";
@@ -8,7 +7,8 @@ import { ScreenShare } from "../components/ScreenShare";
 import type { Tab } from "../App";
 
 export function Displays({ go }: { go: (t: Tab) => void }) {
-  const { mode, picture, set } = useStore();
+  const [mode, setMode] = useState<"Extend" | "Mirror">("Extend");
+  const [picture, setPicture] = useState<"Sharp text" | "Auto" | "Smooth">("Auto");
   const devices = useDevices();
   const target = devices.find((d) => d.role !== "Host");
   const [res, setRes] = useState("1920×1200"); const [fps, setFps] = useState("60 fps"); const [on, setOn] = useState(true);
@@ -37,10 +37,10 @@ export function Displays({ go }: { go: (t: Tab) => void }) {
             </div>
           </div>
           <div className="col disp-ctl">
-            <div className="col" style={{ gap: 8 }}><b style={{ fontSize: 13 }}>Mode</b><Seg opts={["Extend", "Mirror"] as const} value={mode} onChange={(v) => set("mode", v)} label="Mode" /></div>
+            <div className="col" style={{ gap: 8 }}><b style={{ fontSize: 13 }}>Mode</b><Seg opts={["Extend", "Mirror"] as const} value={mode} onChange={(v) => setMode(v)} label="Mode" /></div>
             <div className="col" style={{ gap: 8 }}><b style={{ fontSize: 13 }}>Picture</b>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 8 }}>
-                {(["Sharp text", "Auto", "Smooth"] as const).map((p) => <button key={p} aria-pressed={p === picture} onClick={() => set("picture", p)} style={{ height: 64, borderRadius: 16, border: p === picture ? "2px solid var(--ind)" : "1px solid var(--line2)", background: p === picture ? "var(--ind-l)" : "var(--card)", color: p === picture ? "var(--ind-d)" : "var(--ink)", fontWeight: p === picture ? 700 : 600, fontSize: 13 }}>{p}</button>)}
+                {(["Sharp text", "Auto", "Smooth"] as const).map((p) => <button key={p} aria-pressed={p === picture} onClick={() => setPicture(p)} style={{ height: 64, borderRadius: 16, border: p === picture ? "2px solid var(--ind)" : "1px solid var(--line2)", background: p === picture ? "var(--ind-l)" : "var(--card)", color: p === picture ? "var(--ind-d)" : "var(--ink)", fontWeight: p === picture ? 700 : 600, fontSize: 13 }}>{p}</button>)}
               </div></div>
             <div className="rows">
               <label>Resolution<select value={res} onChange={(e) => setRes(e.target.value)} className="sel"><option>1920×1200</option><option>1280×800</option></select></label>

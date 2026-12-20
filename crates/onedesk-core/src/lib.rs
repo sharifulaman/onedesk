@@ -27,6 +27,25 @@ impl Router {
     pub fn new(host_w: f64, host_h: f64, neighbors: Vec<Neighbor>, delay_ms: u64) -> Self {
         Self { host_w, host_h, neighbors, delay_ms, focus: Focus::Local, locked: false, return_pos: None, edge_since: None }
     }
+    /// Add a device on its side. Refused if that edge is already taken.
+    pub fn add(&mut self, n: Neighbor) -> bool {
+        if self.nb(n.side).is_some() { return false; }
+        self.neighbors.push(n); true
+    }
+    /// Forget a device. If it had the cursor, control comes home.
+    pub fn remove(&mut self, id: u32) {
+        if matches!(self.focus, Focus::Remote { id: f, .. } if f == id) { self.force_local(); }
+        self.neighbors.retain(|n| n.id != id);
+    }
+    /// Hotkey jump to the middle of a device's screen. Returns (message for the old device, message for the new one).
+    pub fn jump(&mut self, id: u32) -> Option<(Option<(u32, Msg)>, (u32, Msg))> {
+        let n = self.neighbors.iter().find(|n| n.id == id)?;
+        let old = match self.focus { Focus::Remote { id: f, .. } if f == id => return None, Focus::Remote { id: f, .. } => Some((f, Msg::Leave)), Focus::Local => None };
+        self.focus = Focus::Remote { id, x: n.width / 2.0, y: n.height / 2.0 };
+        self.edge_since = None;
+        Some((old, (id, Msg::Enter { x: 0.5, y: 0.5 })))
+    }
+
     fn nb(&self, s: Side) -> Option<&Neighbor> { self.neighbors.iter().find(|n| n.side == s) }
 
     /// Host cursor moved to absolute (x,y) while focus is Local. `now_ms` is a monotonic clock.
@@ -125,6 +144,17 @@ mod tests {
         let mut r = r(0); assert_eq!(r.remote_norm(0), None);
         r.local_move(2559.0, 720.0, 0); r.remote_move(735, 0);
         assert_eq!(r.remote_norm(7), Some(Msg::MouseAbs { x: 0.5, y: 0.5, seq: 7 }));
+    }
+    #[test]
+    fn several_devices_add_jump_remove() {
+        let mut r = r(0);
+        assert!(!r.add(Neighbor { id: 2, side: Side::Right, width: 800.0, height: 600.0 }), "edge already taken");
+        assert!(r.add(Neighbor { id: 2, side: Side::Left, width: 800.0, height: 600.0 }));
+        assert!(matches!(r.local_move(0.0, 10.0, 0), Action::SwitchTo(2, _)));
+        let (old, new) = r.jump(1).unwrap();
+        assert_eq!(old, Some((2, Msg::Leave))); assert_eq!(new, (1, Msg::Enter { x: 0.5, y: 0.5 }));
+        assert!(r.jump(1).is_none(), "already there");
+        r.remove(1); assert_eq!(r.focus, Focus::Local); assert!(r.jump(1).is_none());
     }
     #[test]
     fn keys_follow_focus() {

@@ -4,6 +4,7 @@ pub mod remote;
 pub mod discovery;
 pub mod task;
 pub mod screen;
+pub mod transfer;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod sharing;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

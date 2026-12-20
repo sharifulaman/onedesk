@@ -42,6 +42,49 @@ impl Remote {
     pub fn close(&self) { self.conn.close(0u32.into(), b"bye"); self.ep.close(0u32.into(), b""); }
 }
 
+/// The other side of "phone as remote": let paired phones control this PC until the handle is dropped.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn start_receive(bind: &str, on: crate::task::On) -> Result<crate::task::Handle, String> {
+    if store::peers().is_empty() { return Err("No paired devices yet. Pair a device first.".into()); }
+    let id = store::identity()?;
+    let bind: std::net::SocketAddr = bind.parse().map_err(|e| format!("bad address: {e}"))?;
+    let on2 = on.clone();
+    Ok(crate::task::run_thread(on, move |mut stop| async move {
+        let trust = Trust::pinned(store::peers());
+        let ep = quic::endpoint(&id, trust.clone(), bind)?;
+        let _ad = crate::discovery::advertise("recv", ep.local_addr().map(|a| a.port()).unwrap_or(0), None).map_err(|e| eprintln!("discovery unavailable: {e}")).ok();
+        let mut inj = onedesk_input::Injector::new()?;
+        on2("listening", "");
+        loop {
+            let inc = tokio::select! { i = ep.accept() => match i { Some(i) => i, None => break }, _ = stop.changed() => break };
+            trust.set(store::peers());
+            let serve = async {
+                let Ok(conn) = inc.await else { return };
+                let Ok((_tx, mut rx)) = conn.accept_bi().await else { return };
+                let Ok(Msg::Hello { .. }) = onedesk_net::recv(&mut rx).await else { return };
+                let phone = quic::peer_fingerprint(&conn).and_then(|fp| store::peers_labelled().into_iter().find(|p| p.0 == fp)).map_or_else(String::new, |p| p.1);
+                on2("connected", &phone);
+                // recv() is not cancel-safe, so the stream is read in its own task.
+                let (mtx, mut mrx) = tokio::sync::mpsc::unbounded_channel();
+                let reader = tokio::spawn(async move { while let Ok(m) = onedesk_net::recv(&mut rx).await { if mtx.send(m).is_err() { break; } } });
+                loop {
+                    tokio::select! {
+                        m = mrx.recv() => match m { Some(m) => inj.apply(&m), None => break },
+                        d = conn.read_datagram() => match d { Ok(b) => if let Ok(m) = onedesk_proto::decode(&b) { inj.apply(&m) }, Err(_) => break },
+                    }
+                }
+                reader.abort();
+                on2("listening", "");
+            };
+            let stopped = tokio::select! { _ = serve => false, _ = stop.changed() => true };
+            inj.release_all();
+            if stopped { break; }
+        }
+        ep.close(0u32.into(), b"");
+        Ok(())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

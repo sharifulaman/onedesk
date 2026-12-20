@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useStore, Side, Device } from "../store/useStore";
+import { isRunning, useStore, Side, Device } from "../store/useStore";
 import { useDevices } from "../hooks";
 import { inTauri } from "../api";
-import { Seg, Check, Icon, kindIcon } from "../components/ui";
+import { Seg, Icon, kindIcon } from "../components/ui";
 
 type Tile = { key: string; devId: string; label: string; sub: string; w: number; h: number; bg: string; fg: string; sfg: string };
 type Pos = { x: number; y: number };
@@ -12,7 +12,7 @@ function tilesFor(devices: Device[]): Tile[] {
   const out: Tile[] = [];
   for (const d of devices) {
     if (d.role === "Host") for (let i = 0; i < d.screens; i++) out.push({ key: `${d.id}:${i}`, devId: d.id, label: d.screens > 1 ? `${d.name} · ${i + 1}` : d.name, sub: inTauri ? (i === 0 ? "Main" : "") : i === 0 ? "2560×1440 · Main" : "1920×1080", w: 210, h: 132, bg: "#E0E7FF", fg: "#1E1B4B", sfg: "#3730A3" });
-    else if (d.kind === "tablet") out.push({ key: `${d.id}:0`, devId: d.id, label: d.name, sub: d.role === "Extra screen" ? "Extra screen" : "Shares input", w: 100, h: 130, bg: "#FFEDD5", fg: "#431407", sfg: "#9A3412" });
+    else if (d.kind === "tablet") out.push({ key: `${d.id}:0`, devId: d.id, label: d.name, sub: "Shares input", w: 100, h: 130, bg: "#FFEDD5", fg: "#431407", sfg: "#9A3412" });
     else out.push({ key: `${d.id}:0`, devId: d.id, label: d.name, sub: "Shares input", w: 170, h: 110, bg: "#4F46E5", fg: "#fff", sfg: "#E0E7FF" });
   }
   return out;
@@ -35,11 +35,12 @@ function initialPositions(tiles: Tile[], devices: Device[]): Record<string, Pos>
 
 export function Layout() {
   const devices = useDevices();
-  const { setSide, removeDevice, switchDelay, set, settings, setSetting } = useStore();
+  const { setSide, removeDevice, startSharing, share, role } = useStore();
   const tiles = useMemo(() => tilesFor(devices), [devices]);
   const sig = tiles.map((t) => t.key).join("|");
   const [pos, setPos] = useState<Record<string, Pos>>(() => initialPositions(tiles, devices));
-  useEffect(() => { setPos(initialPositions(tiles, devices)); }, [sig]); // eslint-disable-line
+  const sides = devices.map((d) => d.side).join("|");
+  useEffect(() => { if (!drag.current) setPos(initialPositions(tiles, devices)); }, [sig, sides]); // eslint-disable-line
   const [sel, setSel] = useState<string>("");
   const [snapped, setSnapped] = useState<string | null>(null);
   const [zoom, setZoom] = useState(100);
@@ -72,7 +73,8 @@ export function Layout() {
     setSnapped(hit); if (side && devices.find((q) => q.id === me.devId)?.role !== "Host") setSide(me.devId, side);
   }
   const up = () => { drag.current = null; setTimeout(() => setSnapped(null), 800); };
-  const save = () => { localStorage.setItem("onedesk.layout", JSON.stringify(pos)); setSaved(true); setTimeout(() => setSaved(false), 1500); };
+  // Sides are saved as you move; this restarts a running host so it uses them.
+  const save = async () => { setPos(initialPositions(tiles, devices)); if (role === "host" && isRunning(share)) await startSharing(); setSaved(true); setTimeout(() => setSaved(false), 1500); };
   const snapTile = snapped ? tileOf(snapped) : null;
 
   return (
@@ -82,7 +84,7 @@ export function Layout() {
           <div className="col" style={{ gap: 6 }}><h1 className="h1">Arrange your desk</h1><span className="sub">Drag screens into place. The cursor crosses where edges touch.</span></div>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn ghost" onClick={() => setPos(initialPositions(tiles, devices))}>Auto-arrange</button>
-            <button className="btn ind" onClick={save}>{saved ? "Saved" : "Save layout"}</button>
+            <button className="btn ind" onClick={save}>{saved ? "Applied" : "Apply layout"}</button>
           </div>
         </div>
         <div className="board" ref={box} onPointerMove={onMove} onPointerUp={up}>
@@ -100,7 +102,7 @@ export function Layout() {
         </div>
         <div className="board-foot">
           <div className="legend">
-            <span><i style={{ background: "#A5B4FC" }} />This PC</span><span><i style={{ background: "#4F46E5" }} />Shares input</span><span><i style={{ background: "#FDBA74" }} />Extra screen</span>
+            <span><i style={{ background: "#A5B4FC" }} />This PC</span><span><i style={{ background: "#4F46E5" }} />Shares input</span>
           </div>
           <div className="zoom" role="group" aria-label="Zoom">
             <button type="button" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(50, z - 25))}>−</button>
@@ -117,17 +119,8 @@ export function Layout() {
             <div className="col"><h2 style={{ fontSize: 19, fontWeight: 800 }}>{dev.name}</h2><span className="sub" style={{ fontSize: 13 }}>{dev.detail}</span></div>
           </div>
           {dev.role !== "Host" && <div className="col" style={{ gap: 10 }}><b style={{ fontSize: 13 }}>Sits on the</b>
-            <Seg opts={["Left", "Right", "Top", "Bottom"] as Side[]} value={dev.side} onChange={(s) => { setSide(dev.id, s); setPos(initialPositions(tiles, devices.map((d) => (d.id === dev.id ? { ...d, side: s } : d)))); }} label="Side" /></div>}
-          <label className="col" style={{ gap: 10, fontSize: 13, fontWeight: 700 }}>
-            <span style={{ display: "flex", justifyContent: "space-between" }}>Switch delay<span style={{ color: "var(--ind-d)" }}>{switchDelay} ms</span></span>
-            <input type="range" min={0} max={500} value={switchDelay} onChange={(e) => set("switchDelay", +e.target.value)} />
-            <span className="sub" style={{ fontWeight: 400, fontSize: 12 }}>Stops the cursor jumping by accident.</span>
-          </label>
-          <div className="rows">
-            <label>Share clipboard<Check checked={settings.shareClip} onChange={(v) => setSetting("shareClip", v)} /></label>
-            <label>Drag files across<Check checked={settings.dragFiles} onChange={(v) => setSetting("dragFiles", v)} /></label>
-            <label>Only cross while Ctrl held<Check checked={settings.ctrlHeld} onChange={(v) => setSetting("ctrlHeld", v)} /></label>
-          </div>
+            <Seg opts={["Left", "Right", "Top", "Bottom"] as Side[]} value={dev.side} onChange={(s) => setSide(dev.id, s)} label="Side" /></div>}
+          <span className="sub" style={{ fontSize: 12 }}>One PC per edge. Switch delay, clipboard and game mode are in Settings.</span>
           <div style={{ flexGrow: 1 }} />
           {dev.role !== "Host" && <button className="btn danger" style={{ justifyContent: "center" }} onClick={() => confirm(`Remove ${dev.name}?`) && removeDevice(dev.id)}>Remove from layout</button>}
         </> : <span className="sub">No devices yet.</span>}

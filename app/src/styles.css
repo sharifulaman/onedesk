@@ -119,6 +119,8 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--ind)}input[type=r
   .pop-clip{right:auto;left:24px;width:min(380px,calc(100vw - 48px))}.pop-menu{width:min(384px,calc(100vw - 48px))}
   .tray-title{left:24px;top:28px}
 }
+/* Eight tabs: tighten the header before it runs out of room. */
+@media(max-width:1280px){.brand,.right{width:auto}nav.pill a{padding:10px 12px}}
 @media(max-width:900px){
   header.top{flex-wrap:wrap;gap:10px}
   .brand{order:1;flex:1}.right{order:2}

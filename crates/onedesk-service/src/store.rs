@@ -18,13 +18,69 @@ fn unhex(s: &str) -> Option<Fingerprint> {
     Some(o)
 }
 
+/// The private key is encrypted for the current Windows user (DPAPI). Other systems keep it in a
+/// file only the owner can read (no keychain integration yet).
+#[cfg(windows)]
+fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB}};
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let null = std::ptr::null_mut();
+    unsafe {
+        let ok = if protect { CryptProtectData(&input, std::ptr::null(), null, null as _, null as _, 0, &mut out) }
+                 else { CryptUnprotectData(&input, null as _, null, null as _, null as _, 0, &mut out) };
+        if ok == 0 { return None; }
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(out.pbData as _);
+        Some(v)
+    }
+}
+
+fn save_key(key: &[u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let sealed = dpapi(key, true).ok_or("could not encrypt the private key")?;
+        return fs::write(dir().join("key.dpapi"), sealed).map_err(|e| e.to_string());
+    }
+    #[cfg(not(windows))]
+    {
+        let p = dir().join("key.der");
+        fs::write(&p, key).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600)); }
+        Ok(())
+    }
+}
+
+fn load_key() -> Result<Option<Vec<u8>>, String> {
+    #[cfg(windows)]
+    {
+        if let Ok(sealed) = fs::read(dir().join("key.dpapi")) {
+            // Never silently regenerate: that would unpair every device.
+            return dpapi(&sealed, false).map(Some).ok_or_else(|| "could not decrypt the private key (was it copied from another account?)".into());
+        }
+        // Upgrade a plain key written by an older version.
+        let old = dir().join("key.der");
+        let Ok(key) = fs::read(&old) else { return Ok(None) };
+        save_key(&key)?;
+        let _ = fs::remove_file(old);
+        return Ok(Some(key));
+    }
+    #[cfg(not(windows))]
+    Ok(fs::read(dir().join("key.der")).ok())
+}
+
 pub fn identity() -> Result<Identity, String> {
-    let (c, k) = (dir().join("cert.der"), dir().join("key.der"));
-    if let (Ok(cert), Ok(key)) = (fs::read(&c), fs::read(&k)) {
+    // Several services start at once and must not create two different identities.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let c = dir().join("cert.der");
+    if let (Ok(cert), Some(key)) = (fs::read(&c), load_key()?) {
         return Ok(Identity { fp: onedesk_net::quic::fingerprint(&cert), cert, key });
     }
     let id = Identity::generate("onedesk")?;
-    fs::write(c, &id.cert).and_then(|_| fs::write(k, &id.key)).map_err(|e| e.to_string())?;
+    save_key(&id.key)?;
+    fs::write(c, &id.cert).map_err(|e| e.to_string())?;
     Ok(id)
 }
 
@@ -65,4 +121,6 @@ pub fn short_id() -> String { identity().map(|i| hex(&i.fp)[..8].to_string()).un
 pub fn parse_fp(s: &str) -> Option<Fingerprint> { unhex(s) }
 
 #[cfg(test)]
-mod tests { use super::*; #[test] fn hex_roundtrip() { let f = [7u8; 32]; assert_eq!(unhex(&hex(&f)), Some(f)); assert_eq!(unhex("zz"), None); } }
+mod tests { use super::*;
+    #[cfg(windows)] #[test] fn dpapi_roundtrip() { let sealed = dpapi(b"secret key", true).unwrap(); assert_ne!(sealed, b"secret key"); assert_eq!(dpapi(&sealed, false).unwrap(), b"secret key"); }
+    #[test] fn hex_roundtrip() { let f = [7u8; 32]; assert_eq!(unhex(&hex(&f)), Some(f)); assert_eq!(unhex("zz"), None); } }

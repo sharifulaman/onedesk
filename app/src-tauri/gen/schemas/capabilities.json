@@ -1,1 +1,1 @@
-{}
+{"default":{"identifier":"default","description":"Lets the UI listen for events (pairing, sharing, files, screen) and receive dropped files.","local":true,"windows":["main"],"permissions":["core:default"]}}

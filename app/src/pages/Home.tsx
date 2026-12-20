@@ -1,6 +1,5 @@
-import { useStore, Device } from "../store/useStore";
+import { isRunning, useStore, Device } from "../store/useStore";
 import { useDevices } from "../hooks";
-import { inTauri } from "../api";
 import { ShareCard } from "../components/ShareCard";
 import { Icon, ICONS, kindIcon } from "../components/ui";
 import type { Tab } from "../App";
@@ -35,8 +34,8 @@ function Screen({ d, active }: { d: Device; active: boolean }) {
 
 export function Home({ go }: { go: (t: Tab) => void }) {
   const devices = useDevices();
-  const { activeId, sharing, clips, setActive, me } = useStore();
-  const active = devices.find((d) => d.id === activeId) ?? devices[0];
+  const { share, clips, me, shareNote } = useStore();
+  const sharing = isRunning(share);
   const host = devices.find((d) => d.role === "Host") ?? devices[0];
   const clip = clips[0];
   const online = devices.filter((d) => d.online).length;
@@ -47,9 +46,9 @@ export function Home({ go }: { go: (t: Tab) => void }) {
         <section className="card col home-hero" aria-label="Where your cursor is">
           <div className="hero-head">
             <div className="col" style={{ gap: 10 }}>
-              <span className="live">{sharing ? <><i />Live · {online} device{online === 1 ? "" : "s"} on your network</> : "Paused"}</span>
-              <h1 className="hero">Your cursor is on<br /><span style={{ color: "var(--ind)" }}>{active?.name ?? me}</span></h1>
-              <p className="sub" style={{ maxWidth: 440, fontSize: 15 }}>Push past the right edge of {host?.name ?? me} to move across. Press Ctrl+Alt+L to lock it to one screen.</p>
+              <span className="live">{sharing ? <><i />{share.state === "connected" ? `Connected to ${share.detail}` : "Sharing is on"}</> : "Sharing is off"}</span>
+              <h1 className="hero">One keyboard for<br /><span style={{ color: "var(--ind)" }}>{online} device{online === 1 ? "" : "s"}</span></h1>
+              <p className="sub" style={{ maxWidth: 440, fontSize: 15 }}>{shareNote || `Push past a screen edge of ${host?.name || me} to move across. Press Ctrl+Alt+L to lock it to one screen.`}</p>
             </div>
             <button className="btn dark" style={{ flexShrink: 0 }} onClick={() => go("Layout")}>Edit layout <Icon d={ICONS.arrow} size={16} /></button>
           </div>
@@ -58,7 +57,7 @@ export function Home({ go }: { go: (t: Tab) => void }) {
               <div key={d.id} style={{ display: "contents" }}>
                 {i === 1 && <div className="trail"><i style={{ background: "#A5B4FC" }} /><i style={{ background: "#818CF8" }} /><i style={{ background: "#6366F1" }} /><Cursor /></div>}
                 {i === 2 && <div style={{ width: 24 }} />}
-                <Screen d={d} active={d.id === active?.id && i > 0} />
+                <Screen d={d} active={false} />
               </div>
             ))}
             {shown.length < 2 && <span className="sub" style={{ alignSelf: "center", padding: "0 24px" }}>Add a device to share your keyboard and mouse.</span>}
@@ -67,42 +66,34 @@ export function Home({ go }: { go: (t: Tab) => void }) {
 
         <div className="side-col">
           <section className="card col stat dark">
-            <span style={{ fontSize: 13, color: "#CBD5E1" }}>Input delay</span>
-            <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
-              <span style={{ fontSize: 52, fontWeight: 800, letterSpacing: -2, lineHeight: 1 }}>{inTauri ? "–" : "9"}<span style={{ fontSize: 20, letterSpacing: 0, color: "#CBD5E1" }}> ms</span></span>
-              <div aria-hidden style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 44 }}>
-                {[40, 65, 50, 80, 55, 45].map((h, i) => <span key={i} style={{ width: 7, height: h + "%", borderRadius: 3, background: i === 5 ? "#818CF8" : i > 2 ? "#475569" : "#334155" }} />)}
-              </div>
-            </div>
-            <span style={{ fontSize: 13, color: inTauri ? "#94A3B8" : "#86EFAC" }}>{inTauri ? "Shown while a link is active" : "Excellent · feels wired"}</span>
+            <span style={{ fontSize: 13, color: "#CBD5E1" }}>Send files</span>
+            <span style={{ fontWeight: 600 }}>Drop a file on the Files page to send it to another device.</span>
+            <button className="btn" style={{ background: "#fff", color: "#0F172A", justifyContent: "center", fontWeight: 700 }} onClick={() => go("Files")}>Open Files</button>
           </section>
           <section className="card col stat">
             <span className="sub" style={{ fontWeight: 500, fontSize: 13 }}>Shared clipboard</span>
-            {inTauri && !clip ? <span style={{ fontWeight: 600 }}>Nothing copied yet.</span> : (
+            {!clip ? <span style={{ fontWeight: 600 }}>Nothing copied yet.</span> : (
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 <span className="ico" style={{ background: "#FEF3C7", color: "#B45309" }}><Icon d={ICONS.img} size={20} /></span>
-                <div className="col" style={{ minWidth: 0 }}><b style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{clip?.text ?? "Empty"}</b><span className="sub" style={{ fontSize: 12 }}>{clip && `Copied on ${clip.from} · ${clip.ago}${inTauri ? "" : " ago"}`}</span></div>
+                <div className="col" style={{ minWidth: 0 }}><b style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{clip.text}</b><span className="sub" style={{ fontSize: 12 }}>Copied on {clip.from}</span></div>
               </div>)}
-            <span style={{ fontSize: 13, color: inTauri && !clip ? "var(--mute)" : "#15803D", fontWeight: 600 }}>{inTauri ? (clip ? "Synced while sharing is running" : "Copy text on either PC while sharing") : "Ready to paste anywhere"}</span>
+            <button className="btn soft" style={{ justifyContent: "center" }} onClick={() => go("Clipboard")}>History</button>
           </section>
         </div>
       </div>
 
-      <ShareCard onAdd={() => go("Devices")} />
+      <ShareCard onAdd={() => go("Devices")} onArrange={() => go("Layout")} />
 
       <section aria-label="Devices" className="cols4">
-        {devices.map((d) => {
-          const act = d.id === active?.id && d.role !== "Host";
-          return (
-            <article key={d.id} className={"dev" + (act ? " act" : "")} onClick={() => setActive(d.id)} style={{ cursor: "pointer" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className="ico" style={{ background: act ? "#4F46E5" : d.kind === "tablet" ? "#FFEDD5" : "#E0E7FF", color: act ? "#fff" : d.kind === "tablet" ? "#C2410C" : "#4338CA" }}><Icon d={kindIcon[d.kind]} /></span>
-                <span className="chip" style={d.role === "Extra screen" ? { background: "#FFF7ED", color: "#C2410C" } : act ? { background: "var(--ind-l)", color: "var(--ind-d)" } : undefined}>{act ? "Cursor here" : d.online ? d.role : "Offline"}</span>
-              </div>
-              <div className="col" style={{ gap: 2 }}><b style={{ fontSize: 16 }}>{d.name}</b><span className="sub" style={{ fontSize: 13 }}>{d.detail}</span></div>
-            </article>
-          );
-        })}
+        {devices.map((d) => (
+          <article key={d.id} className="dev">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span className="ico" style={{ background: d.kind === "tablet" ? "#FFEDD5" : "#E0E7FF", color: d.kind === "tablet" ? "#C2410C" : "#4338CA" }}><Icon d={kindIcon[d.kind]} /></span>
+              <span className="chip">{d.role === "Host" ? "This device" : d.online ? "Online" : "Offline"}</span>
+            </div>
+            <div className="col" style={{ gap: 2 }}><b style={{ fontSize: 16 }}>{d.name}</b><span className="sub" style={{ fontSize: 13 }}>{d.detail}</span></div>
+          </article>
+        ))}
         <a href="#Devices" onClick={(e) => { e.preventDefault(); go("Devices"); }} className="add">
           <span className="ico" style={{ borderRadius: 999, background: "var(--card)", boxShadow: "0 4px 12px rgba(15,23,42,.08)" }}><Icon d={ICONS.plus} size={20} /></span>Add device
         </a>

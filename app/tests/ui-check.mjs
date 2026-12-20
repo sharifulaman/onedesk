@@ -8,8 +8,9 @@ import { join } from "node:path";
 const BASE = process.argv[2] ?? "http://localhost:4173";
 const CHROME = process.env.CHROME ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const OUT = process.env.SHOTS ?? join(tmpdir(), "onedesk-shots"); mkdirSync(OUT, { recursive: true });
-const TABS = ["Home", "Layout", "Displays", "Devices", "Remote", "Settings", "Tray"];
-const SIZES = [[1920, 1080], [1280, 800], [1024, 768], [768, 1024], [390, 844], [360, 640]];
+const TABS = ["Home", "Layout", "Displays", "Files", "Clipboard", "Devices", "Remote", "Settings"];
+const ALL = [[1920, 1080], [1280, 800], [1024, 768], [768, 1024], [390, 844], [360, 640]];
+const SIZES = process.env.WIDTHS ? ALL.filter(([w]) => process.env.WIDTHS.split(",").includes(String(w))) : ALL; // e.g. WIDTHS=1024,390 to run a part
 const port = 9300 + Math.floor(Math.random() * 500);
 const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "od-"))}`, "--disable-gpu", "--hide-scrollbars", "about:blank"], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
