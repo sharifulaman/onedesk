@@ -16,7 +16,7 @@ export function ShareCard({ onAdd, onArrange }: { onAdd: () => void; onArrange: 
     : st.state === "disconnected" ? "Connection lost. Reconnecting…" : "");
 
   return (
-    <section className="card share" aria-label="Share keyboard and mouse">
+    <section className="card share-card" aria-label="Share keyboard and mouse">
       <div className="col" style={{ gap: 4, minWidth: 0 }}>
         <b style={{ fontSize: 18 }}>Share keyboard &amp; mouse</b>
         <span className="sub" style={{ fontSize: 13 }}>

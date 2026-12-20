@@ -9,7 +9,7 @@ const BASE = process.argv[2] ?? "http://localhost:4173";
 const CHROME = process.env.CHROME ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const OUT = process.env.SHOTS ?? join(tmpdir(), "onedesk-shots"); mkdirSync(OUT, { recursive: true });
 const TABS = ["Home", "Layout", "Displays", "Files", "Clipboard", "Devices", "Remote", "Settings"];
-const ALL = [[1920, 1080], [1280, 800], [1024, 768], [768, 1024], [390, 844], [360, 640]];
+const ALL = [[1920, 1080], [1280, 800], [1100, 700], [1024, 768], [768, 1024], [390, 844], [360, 640]];
 const SIZES = process.env.WIDTHS ? ALL.filter(([w]) => process.env.WIDTHS.split(",").includes(String(w))) : ALL; // e.g. WIDTHS=1024,390 to run a part
 const port = 9300 + Math.floor(Math.random() * 500);
 const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "od-"))}`, "--disable-gpu", "--hide-scrollbars", "about:blank"], { stdio: "ignore" });
@@ -39,7 +39,11 @@ const PROBE = `(() => {
     if (!clipped && (r.right > W + 1 || r.left < -1)) bad.push((e.className && e.className.baseVal === undefined ? "." + String(e.className).split(" ")[0] : e.tagName) + " " + Math.round(r.left) + ".." + Math.round(r.right));
   }
   const small = [...document.querySelectorAll("button,a[href],input:not([type=checkbox]):not([type=range]):not([hidden]),select")].filter((e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width && r.height && cs.opacity !== "0" && (r.height < 36 || r.width < 36) && !e.closest(".tile") && !e.closest(".board") && getComputedStyle(e).position !== "absolute"; }).map((e) => (e.getAttribute("aria-label") || e.textContent || e.tagName).trim().slice(0, 20) + " " + Math.round(e.getBoundingClientRect().width) + "x" + Math.round(e.getBoundingClientRect().height));
-  return { overflowPx: sw - W, off: [...new Set(bad)].slice(0, 6), small: small.slice(0, 6), errs: window.__errs || [] };
+  // Content spilling out of the bottom of a card or button (a crushed box).
+  const spill = [...document.querySelectorAll("button, .card")].filter((e) => e.clientHeight && getComputedStyle(e).overflowY === "visible" && e.scrollHeight > e.clientHeight + 2).map((e) => "." + String(e.className).split(" ")[0] + " " + e.scrollHeight + ">" + e.clientHeight);
+  // Pictures on Home must not be cut off by their box (it hides overflow).
+  for (const s of document.querySelectorAll(".stage")) { const b = s.getBoundingClientRect(); for (const e of s.querySelectorAll(".cap")) { const r = e.parentElement.getBoundingClientRect(); if (r.left < b.left - 1 || r.right > b.right + 1) spill.push("cut off " + e.textContent); } }
+  return { spill: spill.slice(0, 6), overflowPx: sw - W, off: [...new Set(bad)].slice(0, 6), small: small.slice(0, 6), errs: window.__errs || [] };
 })()`;
 
 let fails = 0; const rows = [];
@@ -52,9 +56,9 @@ for (const [w, h] of SIZES) {
     const r = await ev(PROBE);
     const shot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     writeFileSync(join(OUT, `${tab}-${w}x${h}.png`), Buffer.from(shot.result.data, "base64"));
-    const ok = r.overflowPx <= 1 && r.off.length === 0;
+    const ok = r.overflowPx <= 1 && r.off.length === 0 && r.spill.length === 0;
     if (!ok) fails++;
-    rows.push(`${ok ? "PASS" : "FAIL"} ${String(w).padStart(4)}x${String(h).padEnd(4)} ${tab.padEnd(9)}${r.overflowPx > 1 ? ` overflow ${r.overflowPx}px` : ""}${r.off.length ? ` offscreen: ${r.off.join("; ")}` : ""}${r.small.length ? `  [small targets: ${r.small.join("; ")}]` : ""}`);
+    rows.push(`${ok ? "PASS" : "FAIL"} ${String(w).padStart(4)}x${String(h).padEnd(4)} ${tab.padEnd(9)}${r.overflowPx > 1 ? ` overflow ${r.overflowPx}px` : ""}${r.off.length ? ` offscreen: ${r.off.join("; ")}` : ""}${r.spill.length ? ` spills: ${r.spill.join("; ")}` : ""}${r.small.length ? `  [small targets: ${r.small.join("; ")}]` : ""}`);
   }
 }
 console.log(rows.join("\n")); console.log(`\n${rows.length - fails}/${rows.length} passed. Screenshots: ${OUT}`);
